@@ -24,6 +24,7 @@ interface Split {
   missingLeft: boolean;
   leftN: number;
   rightN: number;
+  missingOnly?: boolean;
 }
 
 interface Node {
@@ -47,6 +48,9 @@ export interface FittedTree {
   splits: Map<string, number>;
   /** Final leaves whose best candidate had raw gain > 0 but was blocked by γ. */
   gammaBlocked: number;
+  stops: { depth: number; leafBudget: number; minSamples: number; gain: number };
+  eligibleTerminalNodes: number;
+  l2LostSplits: number;
 }
 
 function quantileEdges(values: number[], maxBins: number): Float64Array {
@@ -221,6 +225,23 @@ function bestSplit(
     };
     consider(true);
     if (miss.c > 0) consider(false);
+
+    // Explicit pure missing-vs-observed candidate. The threshold loop never puts
+    // every observed row on one side, and it runs zero times when all observed
+    // rows share one value, so this candidate must be tested separately.
+    const nObs = n - miss.c;
+    if (miss.c >= minLeaf && nObs >= minLeaf) {
+      for (const missingLeft of [true, false]) {
+        const leftG = missingLeft ? miss.g : sumG - miss.g;
+        const leftH = missingLeft ? miss.h : sumH - miss.h;
+        const leftN = missingLeft ? miss.c : nObs;
+        const gain = splitGain(sumG, sumH, leftG, leftH, l1, l2);
+        if (gain > bestRawGain) bestRawGain = gain;
+        if (gain - minSplitGain > 0 && (best === null || gain > best.gain)) {
+          best = { feature: f, bin: -1, gain, missingLeft, leftN, rightN: n - leftN, missingOnly: true };
+        }
+      }
+    }
   }
   return { best, bestRawGain };
 }
@@ -238,7 +259,12 @@ function partition(
   for (let k = 0; k < indices.length; k++) {
     const i = indices[k];
     const bin = binned[i];
-    const goLeft = bin === missingBin ? split.missingLeft : bin <= split.bin;
+    const isMissing = bin === missingBin;
+    const goLeft = split.missingOnly
+      ? isMissing === split.missingLeft
+      : isMissing
+        ? split.missingLeft
+        : bin <= split.bin;
     if (goLeft) left[li++] = i;
     else right[ri++] = i;
   }
@@ -256,6 +282,7 @@ function toJSON(
   features: EncodedFeature[],
   edges: Float64Array[],
   lr: number,
+  l1: number,
 ): TreeNodeJSON {
   if (!node.split || !node.left || !node.right) {
     const value = node.value * lr;
@@ -263,7 +290,8 @@ function toJSON(
       leaf: true,
       value,
       n: node.indices.length,
-      zeroed: Math.abs(value) < 1e-12,
+      // L1-zeroed only: alpha > 0, the leaf had a nonzero gradient, and |G| <= alpha.
+      zeroed: l1 > 0 && Math.abs(node.sumG) > 1e-12 && Math.abs(node.sumG) <= l1,
       sumG: node.sumG,
       sumH: node.sumH,
       weight: node.value,
@@ -276,8 +304,11 @@ function toJSON(
     n: node.indices.length,
     feature: feat.name,
     group: feat.group,
-    threshold: thresholdOf(edges[node.split.feature], node.split.bin, feat.kind),
+    threshold: node.split.missingOnly
+      ? Number.POSITIVE_INFINITY
+      : thresholdOf(edges[node.split.feature], node.split.bin, feat.kind),
     missingLeft: node.split.missingLeft,
+    missingOnly: node.split.missingOnly ? true : undefined,
     gain: node.split.gain,
     sumG: node.sumG,
     sumH: node.sumH,
@@ -286,8 +317,8 @@ function toJSON(
     rightG: node.right.sumG,
     rightH: node.right.sumH,
     weight: node.value,
-    left: toJSON(node.left, features, edges, lr),
-    right: toJSON(node.right, features, edges, lr),
+    left: toJSON(node.left, features, edges, lr, l1),
+    right: toJSON(node.right, features, edges, lr, l1),
   };
 }
 
@@ -434,11 +465,46 @@ export function growTree(
     }
   }
 
-  const json = toJSON(root, table.features, binning.edges, hyper.learningRate);
+  // Why each final leaf stopped growing, plus L2 counterfactuals on eligible leaves.
+  const stops = { depth: 0, leafBudget: 0, minSamples: 0, gain: 0 };
+  const budgetFull = leaves.length >= hyper.maxLeafNodes;
+  let eligibleTerminalNodes = 0;
+  let l2LostSplits = 0;
+  for (const leaf of leaves) {
+    if (leaf.depth >= hyper.maxDepth) {
+      stops.depth++;
+      continue;
+    }
+    if (leaf.indices.length < 2 * hyper.minSamplesLeaf || !leaf.hist) {
+      stops.minSamples++;
+      continue;
+    }
+    if (budgetFull) {
+      stops.leafBudget++;
+      continue;
+    }
+    stops.gain++;
+    eligibleTerminalNodes++;
+    if (l2 > 0) {
+      const current = bestSplit(
+        leaf.hist, leaf.sumG, leaf.sumH, leaf.indices.length,
+        binning.nBins, binning.missingBin, hyper.minSamplesLeaf, l1, l2, minSplitGain,
+      );
+      const noL2 = bestSplit(
+        leaf.hist, leaf.sumG, leaf.sumH, leaf.indices.length,
+        binning.nBins, binning.missingBin, hyper.minSamplesLeaf, l1, 0, minSplitGain,
+      );
+      const passesNow = current.bestRawGain > minSplitGain;
+      const passesNoL2 = noL2.bestRawGain > minSplitGain;
+      if (!passesNow && passesNoL2) l2LostSplits++;
+    }
+  }
+
+  const json = toJSON(root, table.features, binning.edges, hyper.learningRate, l1);
   const gains = new Map<string, number>();
   const splits = new Map<string, number>();
   collectGains(root, table.features, gains, splits);
-  return { root, json, gains, splits, gammaBlocked };
+  return { root, json, gains, splits, gammaBlocked, stops, eligibleTerminalNodes, l2LostSplits };
 }
 
 export function predictTreeRaw(node: Node, binnedRow: Uint8Array, missingBin: number[]): number {
@@ -446,7 +512,12 @@ export function predictTreeRaw(node: Node, binnedRow: Uint8Array, missingBin: nu
   while (cur.split && cur.left && cur.right) {
     const f = cur.split.feature;
     const bin = binnedRow[f];
-    const goLeft = bin === missingBin[f] ? cur.split.missingLeft : bin <= cur.split.bin;
+    const isMissing = bin === missingBin[f];
+    const goLeft = cur.split.missingOnly
+      ? isMissing === cur.split.missingLeft
+      : isMissing
+        ? cur.split.missingLeft
+        : bin <= cur.split.bin;
     cur = goLeft ? cur.left : cur.right;
   }
   return cur.value;
@@ -530,23 +601,76 @@ export class GradientBooster {
   }
 
   regStats(): RegStats {
+    const l1 = this.hyper.l1;
+    const lambda = this.hyper.l2;
     let l1ZeroedLeaves = 0;
+    let naturallyZeroLeaves = 0;
+    let totalLeaves = 0;
     let gammaBlockedSplits = 0;
     let totalSplits = 0;
-    const countLeaves = (node: TreeNodeJSON) => {
+    let rootOnlyTrees = 0;
+    let zeroUpdateRounds = 0;
+    let l2LostSplits = 0;
+    let eligibleTerminalNodes = 0;
+    const stops = { depth: 0, leafBudget: 0, minSamples: 0, gain: 0 };
+    const shrink: number[] = [];
+
+    const visit = (node: TreeNodeJSON): { leaves: number; zero: number } => {
       if (node.leaf || !node.left || !node.right) {
-        if (node.zeroed && Math.abs(node.sumG ?? 0) <= this.hyper.l1 + 1e-12) l1ZeroedLeaves++;
-        return;
+        totalLeaves++;
+        const g = Math.abs(node.sumG ?? 0);
+        const h = node.sumH ?? 0;
+        if (l1 > 0 && g > 1e-12 && g <= l1) l1ZeroedLeaves++;
+        else if (Math.abs(node.weight ?? node.value) < 1e-12) naturallyZeroLeaves++;
+        const shrunkG = Math.max(0, g - l1);
+        if (shrunkG > 1e-12 && h > 0) shrink.push(lambda / (h + lambda));
+        return { leaves: 1, zero: Math.abs(node.value) < 1e-12 ? 1 : 0 };
       }
-      countLeaves(node.left);
-      countLeaves(node.right);
+      const l = visit(node.left);
+      const r = visit(node.right);
+      return { leaves: l.leaves + r.leaves, zero: l.zero + r.zero };
     };
+
     for (const tree of this.trees) {
-      countLeaves(tree.json);
+      const c = visit(tree.json);
+      if (tree.json.leaf || !tree.json.left || !tree.json.right) rootOnlyTrees++;
+      if (c.leaves > 0 && c.zero === c.leaves) zeroUpdateRounds++;
       gammaBlockedSplits += tree.gammaBlocked;
+      l2LostSplits += tree.l2LostSplits;
+      eligibleTerminalNodes += tree.eligibleTerminalNodes;
+      stops.depth += tree.stops.depth;
+      stops.leafBudget += tree.stops.leafBudget;
+      stops.minSamples += tree.stops.minSamples;
+      stops.gain += tree.stops.gain;
     }
     for (const n of this.splitCounts.values()) totalSplits += n;
-    return { l1ZeroedLeaves, gammaBlockedSplits, totalSplits };
+
+    shrink.sort((a, b) => a - b);
+    const k = shrink.length;
+    let median: number | null = null;
+    if (k > 0) median = k % 2 ? shrink[(k - 1) / 2] : 0.5 * (shrink[k / 2 - 1] + shrink[k / 2]);
+    const mean = k > 0 ? shrink.reduce((a, b) => a + b, 0) / k : null;
+
+    return {
+      l1ZeroedLeaves,
+      gammaBlockedSplits,
+      totalSplits,
+      naturallyZeroLeaves,
+      totalLeaves,
+      l2EligibleLeaves: k,
+      l2ShrinkageMedian: median,
+      l2ShrinkageMean: mean,
+      l2ShrinkageMin: k > 0 ? shrink[0] : null,
+      l2ShrinkageMax: k > 0 ? shrink[k - 1] : null,
+      l2LostSplits,
+      eligibleTerminalNodes,
+      rootOnlyTrees,
+      zeroUpdateRounds,
+      stoppedByDepth: stops.depth,
+      stoppedByLeafBudget: stops.leafBudget,
+      stoppedByMinSamples: stops.minSamples,
+      stoppedByGain: stops.gain,
+    };
   }
 
   predictRawEncoded(values: Float64Array, upTo = this.trees.length): number {

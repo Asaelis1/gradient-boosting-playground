@@ -27,7 +27,8 @@ export function logLoss(y: ArrayLike<number>, prob: ArrayLike<number>): number {
   return s / n;
 }
 
-export function rocAuc(y: ArrayLike<number>, prob: ArrayLike<number>): number {
+/** ROC-AUC, or `null` when it is undefined (no rows, or only one class present). */
+export function rocAuc(y: ArrayLike<number>, prob: ArrayLike<number>): number | null {
   const n = y.length;
   const idx = new Array<number>(n);
   for (let i = 0; i < n; i++) idx[i] = i;
@@ -39,7 +40,7 @@ export function rocAuc(y: ArrayLike<number>, prob: ArrayLike<number>): number {
     if (y[i] === 1) pos++;
     else neg++;
   }
-  if (pos === 0 || neg === 0) return 0.5;
+  if (n === 0 || pos === 0 || neg === 0) return null;
 
   // Mann–Whitney with average ranks for ties.
   let rankSumPos = 0;
@@ -133,7 +134,7 @@ export function thresholdMetrics(
 
 export interface RocCurve {
   points: { fpr: number; tpr: number; threshold: number }[];
-  auc: number;
+  auc: number | null;
 }
 
 export function rocCurve(y: ArrayLike<number>, prob: ArrayLike<number>): RocCurve {
@@ -151,7 +152,7 @@ export function rocCurve(y: ArrayLike<number>, prob: ArrayLike<number>): RocCurv
   const points = [{ fpr: 0, tpr: 0, threshold: 1.01 }];
   if (pos === 0 || neg === 0) {
     points.push({ fpr: 1, tpr: 1, threshold: -0.01 });
-    return { points, auc: 0.5 };
+    return { points, auc: null };
   }
 
   let tp = 0;
@@ -215,26 +216,117 @@ export function r2Score(actual: ArrayLike<number>, predicted: ArrayLike<number>)
   return 1 - ssRes / ssTot;
 }
 
+export type ProfitPolicy = "call-none" | "call-all" | "threshold";
+
+export interface ProfitCurve {
+  thresholds: number[];
+  profitPerCustomer: number[];
+  bestThreshold: number;
+  bestProfit: number;
+  bestPolicyLabel: ProfitPolicy;
+  /** Every exact policy that was evaluated (call-none, each distinct score, call-all). */
+  evaluated: number;
+}
+
+/**
+ * Exact profit-threshold search on the given sample.
+ * Evaluates "call nobody" (threshold 1.01, profit 0), "call everyone" (threshold 0),
+ * and one threshold at every distinct predicted probability (ties grouped, since the
+ * rule is p >= threshold). The returned curve is downsampled for plotting only; the
+ * optimum is always taken over every exact policy.
+ */
 export function profitCurve(
   y: ArrayLike<number>,
   prob: ArrayLike<number>,
   callCost: number,
   depositValue: number,
-  steps = 79,
-): { thresholds: number[]; profitPerCustomer: number[]; bestThreshold: number; bestProfit: number } {
-  const thresholds: number[] = [];
-  const profitPerCustomer: number[] = [];
-  let bestThreshold = 0.5;
-  let bestProfit = -Infinity;
-  for (let s = 0; s < steps; s++) {
-    const t = 0.02 + (0.78 * s) / (steps - 1);
-    const m = thresholdMetrics(y, prob, t, callCost, depositValue);
-    thresholds.push(t);
-    profitPerCustomer.push(m.profitPerCustomer);
-    if (m.profit > bestProfit) {
-      bestProfit = m.profit;
-      bestThreshold = t;
+  maxPlotPoints = 240,
+): ProfitCurve {
+  const n = y.length;
+  const none: ProfitCurve = {
+    thresholds: [0, 1.01],
+    profitPerCustomer: [0, 0],
+    bestThreshold: 1.01,
+    bestProfit: 0,
+    bestPolicyLabel: "call-none",
+    evaluated: 1,
+  };
+  if (n === 0) return none;
+
+  const idx = new Array<number>(n);
+  for (let i = 0; i < n; i++) idx[i] = i;
+  idx.sort((a, b) => prob[b] - prob[a]);
+
+  // Walk from the highest score down, adding whole tie groups, and record the
+  // profit of calling everyone with score >= that distinct value.
+  const exactT: number[] = [1.01];
+  const exactP: number[] = [0];
+  let tp = 0;
+  let calls = 0;
+  let i = 0;
+  while (i < n) {
+    const score = prob[idx[i]];
+    let j = i;
+    while (j < n && prob[idx[j]] === score) {
+      calls++;
+      if (y[idx[j]] === 1) tp++;
+      j++;
+    }
+    exactT.push(score);
+    exactP.push(depositValue * tp - callCost * calls);
+    i = j;
+  }
+  // The last entry calls everyone (all scores >= the minimum score). Label it as call-all at 0
+  // only if the minimum score is > 0; the policy itself is identical.
+  const evaluated = exactT.length + 1;
+  exactT.push(0);
+  exactP.push(exactP[exactP.length - 1]);
+
+  let bestK = 0; // call-none
+  for (let k = 1; k < exactT.length; k++) {
+    if (exactP[k] > exactP[bestK] + 1e-12) bestK = k;
+  }
+  const bestProfit = exactP[bestK];
+  let bestThreshold = exactT[bestK];
+  let bestPolicyLabel: ProfitPolicy = "threshold";
+  if (bestK === 0 || bestProfit <= 0) {
+    bestK = 0;
+    bestThreshold = 1.01;
+    bestPolicyLabel = "call-none";
+  } else if (bestK === exactT.length - 1 || bestK === exactT.length - 2) {
+    bestPolicyLabel = "call-all";
+    bestThreshold = 0;
+  }
+
+  // Plot curve: ascending threshold order, downsampled if there are many distinct scores.
+  const ascT = exactT.slice().reverse();
+  const ascP = exactP.slice().reverse();
+  let thresholds = ascT;
+  let profits = ascP;
+  if (ascT.length > maxPlotPoints) {
+    thresholds = [];
+    profits = [];
+    for (let s = 0; s < maxPlotPoints; s++) {
+      const k = Math.round((s * (ascT.length - 1)) / (maxPlotPoints - 1));
+      thresholds.push(ascT[k]);
+      profits.push(ascP[k]);
+    }
+    // Always keep the exact optimum visible on the plot.
+    const bestPlotT = bestPolicyLabel === "call-none" ? 1.01 : bestThreshold;
+    if (!thresholds.includes(bestPlotT)) {
+      const at = thresholds.findIndex((t) => t > bestPlotT);
+      const pos = at < 0 ? thresholds.length : at;
+      thresholds.splice(pos, 0, bestPlotT);
+      profits.splice(pos, 0, bestProfit);
     }
   }
-  return { thresholds, profitPerCustomer, bestThreshold, bestProfit };
+
+  return {
+    thresholds,
+    profitPerCustomer: profits.map((p) => p / n),
+    bestThreshold,
+    bestProfit: bestK === 0 ? 0 : bestProfit,
+    bestPolicyLabel,
+    evaluated,
+  };
 }

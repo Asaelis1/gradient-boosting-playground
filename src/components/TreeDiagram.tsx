@@ -32,6 +32,10 @@ function label(node: TreeNodeJSON, mode: "boost" | "surrogate"): string {
     if (node.zeroed) return "leaf 0.00 · L1";
     return `leaf ${node.value >= 0 ? "+" : ""}${node.value.toFixed(2)}`;
   }
+  if (node.missingOnly) {
+    const nm = (node.feature ?? "").length > 14 ? (node.feature ?? "").slice(0, 13) + "…" : (node.feature ?? "");
+    return node.missingLeft ? nm + " missing? →L" : nm + " missing? →R";
+  }
   const thr = node.threshold ?? 0;
   const t = Math.abs(thr) >= 100 ? thr.toFixed(0) : thr.toFixed(2);
   const name = (node.feature ?? "").length > 16 ? `${(node.feature ?? "").slice(0, 15)}…` : (node.feature ?? "");

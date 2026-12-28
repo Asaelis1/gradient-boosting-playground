@@ -85,6 +85,8 @@ export interface TreeNodeJSON {
   group?: string;
   threshold?: number;
   missingLeft?: boolean;
+  /** Pure missing-vs-observed split: NaN rows go to the missing side, every finite value to the other. */
+  missingOnly?: boolean;
   gain?: number;
   zeroed?: boolean;
   sumG?: number;
@@ -167,9 +169,9 @@ export interface CustomerMath {
 
 export interface CvRound {
   trees: number;
-  trainAucMean: number;
-  valAucMean: number;
-  valAucStd: number;
+  trainAucMean: number | null;
+  valAucMean: number | null;
+  valAucStd: number | null;
   valLossMean: number;
   valLossStd: number;
 }
@@ -178,9 +180,9 @@ export interface CvFoldResult {
   fold: number;
   nTrain: number;
   nVal: number;
-  valAuc: number;
+  valAuc: number | null;
   valLoss: number;
-  trainAuc: number;
+  trainAuc: number | null;
 }
 
 export interface CvReport {
@@ -192,8 +194,9 @@ export interface CvReport {
 
 export interface RoundMetrics {
   trees: number;
-  trainAuc: number;
-  testAuc: number;
+  /** null when undefined (only one class present). */
+  trainAuc: number | null;
+  testAuc: number | null;
   trainLoss: number;
   testLoss: number;
 }
@@ -209,10 +212,27 @@ export interface ImportanceItem {
 export interface RegStats {
   /** Leaves whose weight was driven to exactly 0 by L1 (|G_j| <= alpha). */
   l1ZeroedLeaves: number;
-  /** Final leaves whose best candidate split had raw gain > 0 but raw gain − γ <= 0. */
   gammaBlockedSplits: number;
-  /** Accepted splits across all built trees. */
   totalSplits: number;
+  /** Leaves whose weight is 0 because G_j = 0, not because of L1. */
+  naturallyZeroLeaves: number;
+  totalLeaves: number;
+  /** Leaves with |S_alpha(G_j)| > 1e-12 and H_j > 0, used for the L2 shrinkage stats. */
+  l2EligibleLeaves: number;
+  /** Fractional same-leaf reduction lambda / (H_j + lambda), equally weighted over eligible leaves. */
+  l2ShrinkageMedian: number | null;
+  l2ShrinkageMean: number | null;
+  l2ShrinkageMin: number | null;
+  l2ShrinkageMax: number | null;
+  /** Eligible terminal nodes where lambda = 0 would have allowed a split that the current lambda does not. */
+  l2LostSplits: number;
+  eligibleTerminalNodes: number;
+  rootOnlyTrees: number;
+  zeroUpdateRounds: number;
+  stoppedByDepth: number;
+  stoppedByLeafBudget: number;
+  stoppedByMinSamples: number;
+  stoppedByGain: number;
 }
 
 export interface Snapshot {

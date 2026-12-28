@@ -10,9 +10,11 @@ export async function runCrossValidation(
   maxTrees: number,
   onProgress?: (done: number, total: number) => void,
   shouldCancel?: () => boolean,
+  /** Development rows. CV folds are built only from these rows. */
+  devIdx?: ArrayLike<number>,
 ): Promise<CvReport | null> {
-  const splits = makeCvFolds(table.y, folds, mode, 1);
-  const foldCurves: { trainAuc: number[]; valAuc: number[]; valLoss: number[] }[] = [];
+  const splits = makeCvFolds(table.y, folds, mode, 1, devIdx);
+  const foldCurves: { trainAuc: (number | null)[]; valAuc: (number | null)[]; valLoss: number[] }[] = [];
   const foldResults = [];
 
   for (let f = 0; f < splits.length; f++) {
@@ -46,14 +48,15 @@ export async function runCrossValidation(
 
   const rounds = [];
   for (let t = 0; t <= maxTrees; t++) {
-    const train = foldCurves.map((c) => c.trainAuc[t]);
-    const val = foldCurves.map((c) => c.valAuc[t]);
+    // Undefined (single-class) AUCs are skipped, never averaged in as 0.5.
+    const train = foldCurves.map((c) => c.trainAuc[t]).filter((v): v is number => v !== null);
+    const val = foldCurves.map((c) => c.valAuc[t]).filter((v): v is number => v !== null);
     const loss = foldCurves.map((c) => c.valLoss[t]);
     rounds.push({
       trees: t,
-      trainAucMean: mean(train),
-      valAucMean: mean(val),
-      valAucStd: std(val),
+      trainAucMean: train.length ? mean(train) : null,
+      valAucMean: val.length ? mean(val) : null,
+      valAucStd: val.length ? std(val) : null,
       valLossMean: mean(loss),
       valLossStd: std(loss),
     });

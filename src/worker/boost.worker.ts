@@ -275,19 +275,25 @@ function predictTreeRawSafe(treeIndex: number, row: Uint8Array): number {
   while (cur.split && cur.left && cur.right) {
     const f = cur.split.feature;
     const bin = row[f];
-    const goLeft = bin === booster.binning.missingBin[f] ? cur.split.missingLeft : bin <= cur.split.bin;
+    const isMissing = bin === booster.binning.missingBin[f];
+    const goLeft = cur.split.missingOnly
+      ? isMissing === cur.split.missingLeft
+      : isMissing
+        ? cur.split.missingLeft
+        : bin <= cur.split.bin;
     cur = goLeft ? cur.left : cur.right;
   }
   return cur.value;
 }
 
-function inspect(round: number, customerIndex: number | null, threshold: number): void {
+function inspect(round: number, customerIndex: number | null, threshold: number, requestId: number): void {
   if (!booster) throw new Error("Booster is not initialized");
   const m = Math.max(0, Math.min(round, booster.trees.length));
   const tree = m >= 1 ? booster.trees[m - 1].json : null;
   const residualUpTo = m >= 1 ? m - 1 : 0;
   post({
     type: "inspect",
+    requestId,
     round: m,
     tree,
     residuals: Array.from(booster.residuals(residualUpTo)),
@@ -343,6 +349,7 @@ async function cv(folds: number): Promise<void> {
       }
     },
     () => token !== cvToken,
+    booster.trainIdx,
   );
   if (token !== cvToken || report === null) {
     post({ type: "cvCancelled" });
@@ -362,7 +369,7 @@ self.onmessage = (ev: MessageEvent<WorkerIn>) => {
       if (msg.type === "init") init(msg.rows, msg.toggles, msg.hyper);
       else if (msg.type === "step") step();
       else if (msg.type === "heatmap") heatmap(msg.xAxis, msg.yAxis, msg.size);
-      else if (msg.type === "inspect") inspect(msg.round, msg.customerIndex, msg.threshold);
+      else if (msg.type === "inspect") inspect(msg.round, msg.customerIndex, msg.threshold, msg.requestId);
       else if (msg.type === "cv") await cv(msg.folds);
     } catch (err) {
       post({ type: "error", message: err instanceof Error ? err.message : String(err) });

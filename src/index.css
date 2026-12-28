@@ -506,3 +506,54 @@ code { font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: 0.92em;
 }
 .imp-bar.noise { background: #8a847a; }
 .imp-row.noise .imp-name { font-style: italic; }
+
+/* Regularization & L2 impact block */
+.reg-block {
+  display: grid;
+  gap: 3px;
+  font-size: 12px;
+  color: var(--muted);
+  background: #f7f3ea;
+  border-radius: 8px;
+  padding: 7px 9px;
+  margin-bottom: 8px;
+  line-height: 1.45;
+}
+.reg-title { font-weight: 650; color: var(--ink); font-size: 12px; }
+.reg-block strong { color: var(--ink); font-variant-numeric: tabular-nums; }
+.reg-key { font-weight: 600; color: var(--ink); }
+.reg-key.knob-lambda { color: #0877bd; }
+.reg-key.knob-alpha { color: #c2410c; }
+.reg-key.knob-gamma { color: #2f7d4a; }
+.reg-sub { color: #9a948a; font-size: 11px; }
+
+/* Exact numeric hyperparameter inputs */
+.knobs input[type="number"] {
+  width: 78px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 5px 6px;
+  background: #fff;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.k-control input[type="number"] {
+  width: 56px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 4px 6px;
+  background: #fff;
+}
+.knob-reset { padding: 5px 10px; font-size: 12px; align-self: flex-end; }
+.scatter-badge {
+  display: inline-block;
+  font-size: 11px;
+  border-radius: 999px;
+  padding: 2px 9px;
+  margin: 6px 0 0;
+  background: #f7f3ea;
+  color: var(--muted);
+  border: 1px solid var(--line);
+}
+.scatter-badge.historical { background: #fff4e8; color: #8a4b08; border-color: #f0d2b0; }
+.auc-classes { display: block; color: var(--muted); font-size: 11px; }

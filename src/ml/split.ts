@@ -58,23 +58,30 @@ export function makeSplit(
   return { trainIdx: Int32Array.from(train), testIdx: Int32Array.from(test) };
 }
 
+/**
+ * Build CV folds over the development rows only. When `devIdx` is given, every
+ * returned index is one of those rows (original row ids), so the holdout test
+ * set is never touched. Chronological folds use expanding windows over the
+ * development rows sorted by row order.
+ */
 export function makeCvFolds(
   y: ArrayLike<number>,
   folds: number,
   mode: SplitMode,
   seed = 1,
+  devIdx?: ArrayLike<number>,
 ): { trainIdx: Int32Array; valIdx: Int32Array }[] {
-  const n = y.length;
+  const dev: number[] = devIdx ? Array.from(devIdx) : Array.from({ length: y.length }, (_, i) => i);
+  const n = dev.length;
   const out: { trainIdx: Int32Array; valIdx: Int32Array }[] = [];
 
   if (mode === "chronological") {
     for (let k = 1; k <= folds; k++) {
       const trainEnd = Math.max(1, Math.floor((n * k) / (folds + 1)));
       const valEnd = Math.max(trainEnd + 1, Math.floor((n * (k + 1)) / (folds + 1)));
-      const trainIdx = new Int32Array(trainEnd);
-      const valIdx = new Int32Array(valEnd - trainEnd);
-      for (let i = 0; i < trainEnd; i++) trainIdx[i] = i;
-      for (let i = trainEnd; i < valEnd; i++) valIdx[i - trainEnd] = i;
+      const order = dev.slice().sort((a, b) => a - b);
+      const trainIdx = Int32Array.from(order.slice(0, trainEnd));
+      const valIdx = Int32Array.from(order.slice(trainEnd, valEnd));
       out.push({ trainIdx, valIdx });
     }
     return out;
@@ -82,7 +89,7 @@ export function makeCvFolds(
 
   const pos: number[] = [];
   const neg: number[] = [];
-  for (let i = 0; i < n; i++) {
+  for (const i of dev) {
     if (y[i] === 1) pos.push(i);
     else neg.push(i);
   }

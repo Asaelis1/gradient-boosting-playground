@@ -187,6 +187,18 @@ A useful reading order:
 
 Default knobs live in `DEFAULT_HYPER` in `src/types.ts`: learning rate 0.05, 15 max leaves, min leaf 25, `α = 0.5`, `λ = 5`, `γ = 0.05`, subsample 80%, 70% train, stratified split, max depth 4. The playground grows at most 100 trees.
 
+## Review fixes (statistical audit)
+
+- **Cross-validation** builds its folds only from the development split (`booster.trainIdx`); the holdout test set is never part of a CV fold.
+- **Hindsight best (test)** replaces the old "Optimal test" button. It is the profit-maximizing threshold on the test labels, so it is optimistic hindsight, not an out-of-sample estimate. **Break-even** (cost / value) stays the theory-based policy.
+- **Boosting Step Math** scrubbing now shows the residuals *before* the scrubbed tree on the residual scatter, with a badge saying which round is shown; stale inspect responses are ignored.
+- **Regularization & L2 impact** reports L2 same-leaf shrinkage (median / mean / range of λ / (Hⱼ + λ)), L2 lost split opportunities versus λ = 0, L1-zeroed leaves, naturally zero leaves, γ-blocked terminal nodes, root-only trees, zero-update rounds, and why final leaves stopped (depth, leaf budget, min samples, gain).
+- Feature groups with no splits are labeled **unused (0 splits)**. A leaf counts as L1-zeroed only when α > 0, its gradient is nonzero, and |G| ≤ α.
+- The profit search evaluates every distinct predicted score plus explicit call-all and call-none policies.
+- ROC-AUC is **N/A (1 class)** when a sample has only one class, and CV means skip undefined folds. Class counts are shown beside the AUC numbers.
+- Numeric features can split **missing vs observed** explicitly, even when all observed values are identical.
+- Every hyperparameter (η, max leaves, max depth, min leaf, α, λ, γ, subsample) and K has an exact numeric input with clamping, plus **Reset defaults**.
+
 ## What to try in class
 
 - Train with only numeric features, then turn categorical features and year back on. Watch test AUC rise.

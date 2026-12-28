@@ -41,6 +41,7 @@ export type WorkerIn =
       round: number;
       customerIndex: number | null;
       threshold: number;
+      requestId: number;
     }
   | { type: "cv"; folds: number }
   | { type: "cvCancel" };
@@ -82,6 +83,7 @@ export type WorkerOut =
     }
   | {
       type: "inspect";
+      requestId: number;
       round: number;
       tree: TreeNodeJSON | null;
       residuals: number[];

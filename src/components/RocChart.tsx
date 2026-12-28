@@ -4,8 +4,8 @@ import type { RocPoint } from "../types";
 interface Props {
   train: RocPoint[];
   test: RocPoint[];
-  trainAuc: number;
-  testAuc: number;
+  trainAuc: number | null;
+  testAuc: number | null;
   operating: { fpr: number; tpr: number } | null;
   threshold: number;
   height?: number;
@@ -102,8 +102,8 @@ export function RocChart({ train, test, trainAuc, testAuc, operating, threshold,
     <div>
       <canvas ref={ref} className="line-chart" style={{ width: "100%", height }} />
       <div className="legend-inline">
-        <span className="swatch blue" /> train ROC · AUC {trainAuc.toFixed(3)}
-        <span className="swatch orange" /> test ROC · AUC {testAuc.toFixed(3)}
+        <span className="swatch blue" /> train ROC · AUC {trainAuc === null ? "N/A (1 class)" : trainAuc.toFixed(3)}
+        <span className="swatch orange" /> test ROC · AUC {testAuc === null ? "N/A (1 class)" : testAuc.toFixed(3)}
         <span className="swatch ink" /> operating point at {threshold.toFixed(3)}
         {operating ? ` · FPR ${operating.fpr.toFixed(3)}, TPR ${operating.tpr.toFixed(3)}` : ""}
       </div>

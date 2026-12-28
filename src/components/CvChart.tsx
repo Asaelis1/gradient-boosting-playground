@@ -31,17 +31,21 @@ export function CvChart({ rounds, metric, height = 160 }: Props) {
     const xs = rounds.map((r) => r.trees);
     const x0 = xs[0] ?? 0;
     const x1 = xs[xs.length - 1] ?? 1;
-    const means = rounds.map((r) => (metric === "auc" ? r.valAucMean : r.valLossMean));
-    const stds = rounds.map((r) => (metric === "auc" ? r.valAucStd : r.valLossStd));
-    const trains = rounds.map((r) => r.trainAucMean);
+    const means: (number | null)[] = rounds.map((r) => (metric === "auc" ? r.valAucMean : r.valLossMean));
+    const stds: number[] = rounds.map((r) => (metric === "auc" ? (r.valAucStd ?? 0) : r.valLossStd));
+    const trains: (number | null)[] = rounds.map((r) => r.trainAucMean);
     let lo = Infinity;
     let hi = -Infinity;
     for (let i = 0; i < rounds.length; i++) {
-      lo = Math.min(lo, means[i] - stds[i]);
-      hi = Math.max(hi, means[i] + stds[i]);
-      if (metric === "auc") {
-        lo = Math.min(lo, trains[i]);
-        hi = Math.max(hi, trains[i]);
+      const mv = means[i];
+      if (mv !== null) {
+        lo = Math.min(lo, mv - stds[i]);
+        hi = Math.max(hi, mv + stds[i]);
+      }
+      const tv = trains[i];
+      if (metric === "auc" && tv !== null) {
+        lo = Math.min(lo, tv);
+        hi = Math.max(hi, tv);
       }
     }
     if (metric === "auc") {
@@ -64,28 +68,36 @@ export function CvChart({ rounds, metric, height = 160 }: Props) {
       ctx.stroke();
     }
 
-    ctx.fillStyle = "rgba(244,117,33,0.18)";
-    ctx.beginPath();
-    rounds.forEach((r, i) => {
-      const y = Y(means[i] + stds[i]);
-      if (i === 0) ctx.moveTo(X(r.trees), y);
-      else ctx.lineTo(X(r.trees), y);
-    });
-    for (let i = rounds.length - 1; i >= 0; i--) {
-      ctx.lineTo(X(rounds[i].trees), Y(means[i] - stds[i]));
+    if (means.every((m) => m !== null)) {
+      ctx.fillStyle = "rgba(244,117,33,0.18)";
+      ctx.beginPath();
+      rounds.forEach((r, i) => {
+        const y = Y((means[i] ?? 0) + stds[i]);
+        if (i === 0) ctx.moveTo(X(r.trees), y);
+        else ctx.lineTo(X(r.trees), y);
+      });
+      for (let i = rounds.length - 1; i >= 0; i--) {
+        ctx.lineTo(X(rounds[i].trees), Y((means[i] ?? 0) - stds[i]));
+      }
+      ctx.closePath();
+      ctx.fill();
     }
-    ctx.closePath();
-    ctx.fill();
 
-    const stroke = (values: number[], color: string) => {
+    const stroke = (values: (number | null)[], color: string) => {
       ctx.strokeStyle = color;
       ctx.lineWidth = 2;
       ctx.beginPath();
+      let pen = false;
       values.forEach((v, i) => {
+        if (v === null) {
+          pen = false;
+          return;
+        }
         const x = X(xs[i]);
         const y = Y(v);
-        if (i === 0) ctx.moveTo(x, y);
+        if (!pen) ctx.moveTo(x, y);
         else ctx.lineTo(x, y);
+        pen = true;
       });
       ctx.stroke();
     };

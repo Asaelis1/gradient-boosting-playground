@@ -38,8 +38,81 @@ type MathTab = "summary" | "step" | "customer";
 type ScoreTab = "roc" | "curves";
 type ScatterView = "probability" | "residual";
 
-function fmt(n: number, d = 3): string {
+function fmt(n: number | null, d = 3): string {
+  if (n === null) return "N/A (1 class)";
   return Number.isFinite(n) ? n.toFixed(d) : "—";
+}
+
+const EMPTY_REG_STATS: RegStats = {
+  l1ZeroedLeaves: 0,
+  gammaBlockedSplits: 0,
+  totalSplits: 0,
+  naturallyZeroLeaves: 0,
+  totalLeaves: 0,
+  l2EligibleLeaves: 0,
+  l2ShrinkageMedian: null,
+  l2ShrinkageMean: null,
+  l2ShrinkageMin: null,
+  l2ShrinkageMax: null,
+  l2LostSplits: 0,
+  eligibleTerminalNodes: 0,
+  rootOnlyTrees: 0,
+  zeroUpdateRounds: 0,
+  stoppedByDepth: 0,
+  stoppedByLeafBudget: 0,
+  stoppedByMinSamples: 0,
+  stoppedByGain: 0,
+};
+
+/** Exact numeric input that keeps a draft while typing and clamps on blur / Enter. */
+function NumKnob({
+  value,
+  min,
+  max,
+  step,
+  integer,
+  onCommit,
+  ariaLabel,
+}: {
+  value: number;
+  min: number;
+  max: number;
+  step: number | "any";
+  integer?: boolean;
+  onCommit: (v: number) => void;
+  ariaLabel: string;
+}) {
+  const [draft, setDraft] = useState<string>(String(value));
+  useEffect(() => {
+    setDraft(String(value));
+  }, [value]);
+  const commit = () => {
+    const parsed = Number(draft);
+    if (draft.trim() === "" || !Number.isFinite(parsed)) {
+      setDraft(String(value));
+      return;
+    }
+    let v = Math.min(max, Math.max(min, parsed));
+    if (integer) v = Math.round(v);
+    v = Number(v.toFixed(6));
+    setDraft(String(v));
+    if (v !== value) onCommit(v);
+  };
+  return (
+    <input
+      type="number"
+      aria-label={ariaLabel}
+      min={min}
+      max={max}
+      step={step}
+      value={draft}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+      }}
+    />
+  );
 }
 
 function euro(n: number): string {
@@ -67,7 +140,7 @@ export default function App() {
   const [history, setHistory] = useState<RoundMetrics[]>([]);
   const [treesJSON, setTreesJSON] = useState<TreeNodeJSON[]>([]);
   const [importance, setImportance] = useState<ImportanceItem[]>([]);
-  const [regStats, setRegStats] = useState<RegStats>({ l1ZeroedLeaves: 0, gammaBlockedSplits: 0, totalSplits: 0 });
+  const [regStats, setRegStats] = useState<RegStats>(EMPTY_REG_STATS);
   const [testProb, setTestProb] = useState<number[]>([]);
   const [trainProb, setTrainProb] = useState<number[]>([]);
   const [yTest, setYTest] = useState<number[]>([]);
@@ -108,6 +181,9 @@ export default function App() {
   const treesRef = useRef(0);
   const heatReq = useRef({ xAxis, yAxis });
   const inspectReq = useRef({ round: 0, customerIndex: null as number | null, threshold: 0.5 });
+  const inspectSeq = useRef(0);
+  const [inspectResiduals, setInspectResiduals] = useState<number[] | null>(null);
+  const [inspectRound, setInspectRound] = useState<number | null>(null);
   const [runId, setRunId] = useState(0);
   heatReq.current = { xAxis, yAxis };
   inspectReq.current = { round: selectedRound, customerIndex, threshold };
@@ -141,7 +217,8 @@ export default function App() {
     const worker = workerRef.current;
     if (!worker) return;
     const { round, customerIndex: idx, threshold: t } = inspectReq.current;
-    worker.postMessage({ type: "inspect", round, customerIndex: idx, threshold: t } satisfies WorkerIn);
+    const requestId = ++inspectSeq.current;
+    worker.postMessage({ type: "inspect", round, customerIndex: idx, threshold: t, requestId } satisfies WorkerIn);
   }, []);
 
   const stepOnce = useCallback(() => {
@@ -161,7 +238,7 @@ export default function App() {
     setTreesJSON([]);
     setSelectedRound(0);
     setImportance([]);
-    setRegStats({ l1ZeroedLeaves: 0, gammaBlockedSplits: 0, totalSplits: 0 });
+    setRegStats(EMPTY_REG_STATS);
     setTestProb([]);
     setTrainProb([]);
     setYTest([]);
@@ -216,6 +293,9 @@ export default function App() {
         return;
       }
       if (msg.type === "inspect") {
+        if (msg.requestId !== inspectSeq.current) return; // stale response from rapid scrubbing
+        setInspectResiduals(msg.residuals);
+        setInspectRound(msg.round);
         setStepMath(msg.stepMath);
         if (msg.customer) setCustomerMath(msg.customer);
         return;
@@ -265,8 +345,8 @@ export default function App() {
 
   const metrics = history[history.length - 1] ?? {
     trees: 0,
-    trainAuc: 0.5,
-    testAuc: 0.5,
+    trainAuc: null,
+    testAuc: null,
     trainLoss: 0,
     testLoss: 0,
   };
@@ -274,7 +354,7 @@ export default function App() {
   const profit = useMemo(() => {
     if (yTest.length === 0) {
       return {
-        curve: { thresholds: [] as number[], profitPerCustomer: [] as number[], bestThreshold: 0.5, bestProfit: 0 },
+        curve: profitCurve([], [], callCost, depositValue),
         live: thresholdMetrics([], [], threshold, callCost, depositValue),
       };
     }
@@ -307,9 +387,13 @@ export default function App() {
   }, [surrogate, testProb, threshold]);
 
   const breakEven = depositValue > 0 ? callCost / depositValue : 0.5;
+  const testPos = useMemo(() => yTest.reduce((a, b) => a + (b === 1 ? 1 : 0), 0), [yTest]);
+  const trainPos = useMemo(() => yTrain.reduce((a, b) => a + (b === 1 ? 1 : 0), 0), [yTrain]);
   const stepTree = selectedRound >= 1 ? treesJSON[selectedRound - 1] ?? null : null;
   const zeroedLeaves = countZeroed(stepTree);
-  const heatResiduals = residuals;
+  const viewingHistory = mathTab === "step" && selectedRound < metrics.trees;
+  const historyReady = viewingHistory && inspectRound === selectedRound && inspectResiduals !== null;
+  const heatResiduals = historyReady && inspectResiduals ? inspectResiduals : residuals;
 
   const pickRandom = (wantYes: boolean) => {
     const pool = testCustomers.filter((c) => (wantYes ? c.y === 1 : c.y === 0));
@@ -422,98 +506,35 @@ export default function App() {
         <div className="knobs">
           <label className="knob-eta">
             Learning rate (η)
-            <select
-              value={hyper.learningRate}
-              onChange={(e) => setHyper({ ...hyper, learningRate: Number(e.target.value) })}
-            >
-              {[0.01, 0.03, 0.05, 0.1, 0.3, 1.0].map((v) => (
-                <option key={v} value={v}>
-                  {v}
-                </option>
-              ))}
-            </select>
+            <NumKnob ariaLabel="Learning rate" value={hyper.learningRate} min={0.001} max={1} step="any" onCommit={(v) => setHyper({ ...hyper, learningRate: v })} />
           </label>
           <label>
             Max leaves
-            <select
-              value={hyper.maxLeafNodes}
-              onChange={(e) => setHyper({ ...hyper, maxLeafNodes: Number(e.target.value) })}
-            >
-              {[3, 7, 15, 31, 63].map((v) => (
-                <option key={v} value={v}>
-                  {v}
-                </option>
-              ))}
-            </select>
+            <NumKnob ariaLabel="Max leaves" value={hyper.maxLeafNodes} min={2} max={255} step={1} integer onCommit={(v) => setHyper({ ...hyper, maxLeafNodes: v })} />
           </label>
           <label title="Maximum depth of each tree (root = 0). 1 = stumps, 2 = shallow interactions, 4 = default, 6–8 = deep trees.">
             Max depth
-            <select
-              value={hyper.maxDepth}
-              onChange={(e) => setHyper({ ...hyper, maxDepth: Number(e.target.value) })}
-            >
-              {[1, 2, 3, 4, 5, 6, 7, 8].map((v) => (
-                <option key={v} value={v}>
-                  {v}
-                </option>
-              ))}
-            </select>
+            <NumKnob ariaLabel="Max depth" value={hyper.maxDepth} min={1} max={12} step={1} integer onCommit={(v) => setHyper({ ...hyper, maxDepth: v })} />
           </label>
           <label>
             Min leaf
-            <select
-              value={hyper.minSamplesLeaf}
-              onChange={(e) => setHyper({ ...hyper, minSamplesLeaf: Number(e.target.value) })}
-            >
-              {[10, 20, 25, 50, 100].map((v) => (
-                <option key={v} value={v}>
-                  {v}
-                </option>
-              ))}
-            </select>
+            <NumKnob ariaLabel="Min samples per leaf" value={hyper.minSamplesLeaf} min={1} max={200} step={1} integer onCommit={(v) => setHyper({ ...hyper, minSamplesLeaf: v })} />
           </label>
           <label className="knob-alpha">
             L1 (α)
-            <select value={hyper.l1} onChange={(e) => setHyper({ ...hyper, l1: Number(e.target.value) })}>
-              {[0, 0.1, 0.5, 1.0, 5.0, 10.0].map((v) => (
-                <option key={v} value={v}>
-                  {v}
-                </option>
-              ))}
-            </select>
+            <NumKnob ariaLabel="L1 alpha" value={hyper.l1} min={0} max={100} step="any" onCommit={(v) => setHyper({ ...hyper, l1: v })} />
           </label>
           <label className="knob-lambda">
             L2 (λ)
-            <select value={hyper.l2} onChange={(e) => setHyper({ ...hyper, l2: Number(e.target.value) })}>
-              {[0, 0.1, 1.0, 5, 10].map((v) => (
-                <option key={v} value={v}>
-                  {v}
-                </option>
-              ))}
-            </select>
+            <NumKnob ariaLabel="L2 lambda" value={hyper.l2} min={0} max={100} step="any" onCommit={(v) => setHyper({ ...hyper, l2: v })} />
           </label>
           <label className="knob-gamma">
             Min split gain (γ)
-            <select
-              value={hyper.minSplitGain}
-              onChange={(e) => setHyper({ ...hyper, minSplitGain: Number(e.target.value) })}
-            >
-              {[0, 0.05, 0.1, 0.25, 0.5, 1, 2].map((v) => (
-                <option key={v} value={v}>
-                  {v}
-                </option>
-              ))}
-            </select>
+            <NumKnob ariaLabel="Min split gain gamma" value={hyper.minSplitGain} min={0} max={10} step="any" onCommit={(v) => setHyper({ ...hyper, minSplitGain: v })} />
           </label>
           <label>
             Subsample
-            <select value={hyper.subsample} onChange={(e) => setHyper({ ...hyper, subsample: Number(e.target.value) })}>
-              {[0.5, 0.75, 0.8, 1].map((v) => (
-                <option key={v} value={v}>
-                  {Math.round(v * 100)}%
-                </option>
-              ))}
-            </select>
+            <NumKnob ariaLabel="Subsample fraction" value={hyper.subsample} min={0.1} max={1} step="any" onCommit={(v) => setHyper({ ...hyper, subsample: v })} />
           </label>
           <label>
             Train share
@@ -528,6 +549,13 @@ export default function App() {
               ))}
             </select>
           </label>
+          <button
+            className="btn knob-reset"
+            title="Restore the default hyperparameters"
+            onClick={() => setHyper({ ...DEFAULT_HYPER, trainRatio: hyper.trainRatio, splitMode: hyper.splitMode })}
+          >
+            Reset defaults
+          </button>
           <div className="split-toggle">
             <button
               className={hyper.splitMode === "stratified" ? "chip on" : "chip"}
@@ -634,7 +662,7 @@ export default function App() {
             />
             <Toggle
               label="+ random_noise (demo)"
-              hint="Pure random noise, unrelated to y. Unregularized trees still split on it; raising α or γ cuts its splits, and weak real features drop to pruned (0 splits)."
+              hint="Pure random noise, unrelated to y. Unregularized trees still split on it; raising α or γ cuts its splits, and weak real features drop to unused (0 splits)."
               checked={toggles.randomNoise}
               onChange={(randomNoise) => setToggles({ ...toggles, randomNoise })}
             />
@@ -712,6 +740,14 @@ export default function App() {
               view={scatterView}
               threshold={threshold}
             />
+            {scatterView === "residual" &&
+              (historyReady ? (
+                <div className="scatter-badge historical">
+                  Residuals before tree #{selectedRound} (ensemble after tree #{Math.max(0, selectedRound - 1)})
+                </div>
+              ) : (
+                <div className="scatter-badge">Current ensemble (after tree #{metrics.trees})</div>
+              ))}
             <h3 className="subhead">Choosing the right threshold: class separation on the test set</h3>
             <ClassSeparation
               yTest={yTest}
@@ -826,9 +862,9 @@ export default function App() {
             <ImportanceChart items={importance} regStats={regStats} trees={metrics.trees} />
             <p className="fine">
               Gain is summed over every split on a feature group. A group with <strong>0 splits</strong> was never chosen
-              by any tree, so regularization (or the competition from stronger features) pruned it. Turn on{" "}
+              by any tree, so regularization (or the competition from stronger features) left it unused. Turn on{" "}
               <strong>+ random_noise (demo)</strong> with α = λ = γ = 0 and 31 leaves to watch noise earn many splits,
-              then raise α or γ and watch its split count fall while weak real features drop to <em>pruned</em>.
+              then raise α or γ and watch its split count fall while weak real features drop to <em>unused (0 splits)</em>.
             </p>
           </div>
         </section>
@@ -850,10 +886,16 @@ export default function App() {
               <div>
                 <span>Test ROC-AUC</span>
                 <strong>{fmt(metrics.testAuc)}</strong>
+                <small className="auc-classes">
+                  ({testPos}+ / {Math.max(0, yTest.length - testPos)}−)
+                </small>
               </div>
               <div>
                 <span>Train ROC-AUC</span>
                 <strong>{fmt(metrics.trainAuc)}</strong>
+                <small className="auc-classes">
+                  ({trainPos}+ / {Math.max(0, yTrain.length - trainPos)}−)
+                </small>
               </div>
             </div>
             {scoreTab === "roc" ? (
@@ -899,7 +941,8 @@ export default function App() {
             <h2>Cross-validation</h2>
             <p className="fine">
               Holdout uses the current split. K-fold respects the split mode: stratified folds for Random, expanding-window
-              folds for Chronological.
+              folds for Chronological. CV runs on the development split only ({nTrain.toLocaleString()} rows), leaving the{" "}
+              {nTest.toLocaleString()}-row holdout test set untouched.
             </p>
             <div className="tab-row compact">
               <button
@@ -917,13 +960,7 @@ export default function App() {
               {cvMode === "kfold" && (
                 <label className="k-control">
                   K
-                  <select value={cvFolds} onChange={(e) => setCvFolds(Number(e.target.value))}>
-                    {[2, 3, 4, 5, 6, 7, 8, 9, 10].map((k) => (
-                      <option key={k} value={k}>
-                        {k}
-                      </option>
-                    ))}
-                  </select>
+                  <NumKnob ariaLabel="Number of CV folds" value={cvFolds} min={2} max={10} step={1} integer onCommit={setCvFolds} />
                 </label>
               )}
             </div>
@@ -962,7 +999,7 @@ export default function App() {
                         <td>{fold.fold}</td>
                         <td>{fold.nTrain}</td>
                         <td>{fold.nVal}</td>
-                        <td>{fold.valAuc.toFixed(3)}</td>
+                        <td>{fmt(fold.valAuc)}</td>
                         <td>{fold.valLoss.toFixed(3)}</td>
                       </tr>
                     ))}
@@ -1021,9 +1058,18 @@ export default function App() {
               <button
                 className="chip"
                 disabled={yTest.length === 0}
-                onClick={() => setThreshold(Number(profit.curve.bestThreshold.toFixed(3)))}
+                title="Chosen with the test labels, so it is optimistic hindsight on this sample, not an out-of-sample estimate. Break-even (cost / value) is the theory-based policy."
+                onClick={() =>
+                  setThreshold(
+                    profit.curve.bestPolicyLabel === "call-none"
+                      ? 0.85
+                      : profit.curve.bestPolicyLabel === "call-all"
+                        ? 0.02
+                        : Math.min(0.85, Math.max(0.02, Number(profit.curve.bestThreshold.toFixed(3)))),
+                  )
+                }
               >
-                Optimal test
+                Hindsight best (test)
               </button>
             </div>
             <LineChart

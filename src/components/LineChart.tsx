@@ -3,7 +3,7 @@ import { useEffect, useRef } from "react";
 export interface Series {
   label: string;
   color: string;
-  values: number[];
+  values: (number | null)[];
 }
 
 interface Props {
@@ -57,6 +57,7 @@ export function LineChart({
     if (yMin === undefined || yMax === undefined) {
       for (const s of series) {
         for (const v of s.values) {
+          if (v === null) continue;
           if (yMin === undefined) lo = Math.min(lo, v);
           if (yMax === undefined) hi = Math.max(hi, v);
         }
@@ -111,11 +112,17 @@ export function LineChart({
       ctx.strokeStyle = s.color;
       ctx.lineWidth = 2;
       ctx.beginPath();
+      let pen = false;
       s.values.forEach((v, i) => {
+        if (v === null || !Number.isFinite(v)) {
+          pen = false; // undefined points (e.g. single-class AUC) leave a gap
+          return;
+        }
         const x = X(xs[i] ?? i);
         const y = Y(v);
-        if (i === 0) ctx.moveTo(x, y);
+        if (!pen) ctx.moveTo(x, y);
         else ctx.lineTo(x, y);
+        pen = true;
       });
       ctx.stroke();
     }
