@@ -30,7 +30,9 @@ Open [http://127.0.0.1:4173](http://127.0.0.1:4173). Then:
 2. Open the three math tabs: **Summary Tree**, **Boosting Step Math**, and **One Customer’s Math**.
 3. Drag the profit **Threshold** slider and watch the black operating-point dot slide along the test ROC curve.
 4. Change **L1 (α)** and grow a few trees to see small leaf updates shrink to exact zero.
-5. Switch **Cross-validation** to 3-Fold or 5-Fold and press **Run cross-validation**.
+5. Switch **Cross-validation** to **K-Fold CV** and change **K** from 2 to 10. CV re-runs automatically when K or a hyperparameter changes.
+6. Open **Boosting Step Math** and read **Math Behind This Step**: the four core equations with this round’s live numbers.
+7. Watch **Class separation** under the scatter: the No and Yes probability curves start stacked near the base rate and pull apart as trees are added.
 
 Other useful commands:
 
@@ -85,10 +87,14 @@ If `|Gⱼ| ≤ α`, the leaf weight becomes **exactly zero**. The tree still has
 
 ```text
 score(G, H) = max(0, |G| − α)² / (H + λ)
-gain = ½ [ score(G_L, H_L) + score(G_R, H_R) − score(G, H) ]
+gain = ½ [ score(G_L, H_L) + score(G_R, H_R) − score(G, H) ] − γ
 ```
 
-L2 (`λ`) shrinks every leaf. L1 (`α`) can prune noisy leaves to zero. **Subsample** fits each tree on a random fraction of the training rows (50%, 75%, or 100%).
+A split is accepted only when that gain stays positive. L2 (`λ`) shrinks every leaf. L1 (`α`) can prune noisy leaves to zero. Min split gain (`γ`) refuses weak splits. **Subsample** fits each tree on a random fraction of the training rows.
+
+The default knobs are intentionally regularized (`η = 0.05`, 15 leaves, min leaf 25, `α = 0.5`, `λ = 5`, `γ = 0.05`, subsample 80%) so the first look at the playground is not an immediate overfit. The controls still include `α = 0`, `λ = 0`, `γ = 0`, and 31 leaves if you want to turn regularization off and watch train AUC race ahead of test AUC.
+
+The **Boosting Step Math** tab shows **Math Behind This Step**: additive log-odds and the sigmoid, row gradient and Hessian, the L1/L2 Newton leaf weight, and split gain, with this round’s `G`, `H`, `α`, `λ`, and `γ` plugged in.
 
 The **One Customer’s Math** tab writes the same sum for a single test customer:
 
@@ -125,12 +131,14 @@ You can change the euro amounts. The break-even line is `call cost / deposit val
 
 ### Cross-validation
 
-**Holdout** uses the current train / test split. **3-Fold CV** and **5-Fold CV** retrain the same hyperparameters in the Web Worker:
+**Holdout** uses the current train / test split. **K-Fold CV** lets you choose `K` from 2 to 10 and re-runs automatically, after a short debounce, whenever `K` or a hyperparameter changes:
 
 - **Random (stratified)** split → stratified K-fold, so each fold keeps the subscribe rate.
 - **Chronological** split → expanding-window folds, so a fold never trains on the future and validates on the past.
 
 The panel plots mean validation ROC-AUC and log-loss across boosting rounds, with a shaded ±1 standard-deviation band, mean train AUC, and a per-fold table of validation AUC and log-loss.
+
+Under the 2D scatter, **Class separation** draws overlapping test-set probability curves for non-subscribers and subscribers, with a dashed line at the live profit threshold. At tree 0 both classes sit near the base rate; later trees pull the Yes curve to the right of the No curve. The scatter itself can switch between a **Probability Heatmap**, with a contour where `p = threshold`, and a **Residual / Error View** that sizes points by `|p − y|` and rings misclassified customers.
 
 ## Codebase map
 
@@ -143,7 +151,7 @@ src/
   ml/
     features.ts                toggles → numeric / one-hot columns, missing-value cleanup
     split.ts                   stratified or chronological holdout, K-fold, subsample
-    gbdt.ts                    histogram GBDT: bins, split gain, L1/L2 Newton leaves
+    gbdt.ts                    histogram GBDT: bins, split gain, L1/L2 Newton leaves, min split gain γ
     metrics.ts                 sigmoid, log-loss, ROC-AUC, ROC curve, profit, R²
     surrogate.ts               depth-4 tree fit to ensemble probabilities
     cv.ts                      K-fold runner used by the worker
@@ -151,7 +159,9 @@ src/
     boost.worker.ts            trains trees, heatmaps, surrogate, CV off the UI thread
     protocol.ts                messages between the page and the worker
   components/
-    Heatmap.tsx                2D decision surface and customer points
+    Heatmap.tsx                2D decision surface, threshold contour, residual view
+    ClassSeparation.tsx        test-set No/Yes probability histograms
+    MathPanel.tsx              live GBDT formulas with this round’s numbers
     TreeDiagram.tsx            SVG tree drawing
     Waterfall.tsx              one customer’s additive log-odds
     RocChart.tsx               train / test ROC and the live operating point
@@ -170,7 +180,7 @@ A useful reading order:
 3. `src/worker/boost.worker.ts` — how one click of **Step** becomes one new tree.
 4. `src/App.tsx` — how the math tabs, ROC dot, and CV panel bind to those numbers.
 
-Default knobs live in `DEFAULT_HYPER` in `src/types.ts`: learning rate 0.1, 31 max leaves, min leaf 20, `α = 0`, `λ = 0`, subsample 100%, 70% train, stratified split. The playground grows at most 100 trees.
+Default knobs live in `DEFAULT_HYPER` in `src/types.ts`: learning rate 0.05, 15 max leaves, min leaf 25, `α = 0.5`, `λ = 5`, `γ = 0.05`, subsample 80%, 70% train, stratified split. The playground grows at most 100 trees.
 
 ## What to try in class
 
@@ -178,6 +188,8 @@ Default knobs live in `DEFAULT_HYPER` in `src/types.ts`: learning rate 0.1, 31 m
 - Switch from **Random (stratified)** to **Chronological**. The test set becomes the later campaign months, which is a harder and more realistic exam.
 - Compare threshold 0.50 with break-even ≈ 0.133. Profit usually rises even if accuracy falls.
 - Set **L1 (α)** to 5 or 10 and inspect grey zeroed leaves on the step tab.
+- Raise **Min split gain (γ)** and watch trees stop making weak splits.
+- Turn regularization off (`α = 0`, `λ = 0`, `γ = 0`, 31 leaves, `η = 0.1`) and compare the train/test AUC gap with the defaults.
 - Turn on **duration (LEAK)** and explain why the jump in AUC is not a better calling policy.
 
 ## Citation

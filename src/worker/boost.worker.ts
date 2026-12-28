@@ -14,6 +14,7 @@ import type {
   FeatureToggles,
   Hyperparams,
   RoundMetrics,
+  StepMath,
   SurrogateReport,
   TreeNodeJSON,
 } from "../types";
@@ -27,6 +28,7 @@ let history: RoundMetrics[] = [];
 let iceRows: BankRow[] = [];
 let trainIdx: Int32Array = new Int32Array();
 let testIdx: Int32Array = new Int32Array();
+let cvToken = 0;
 
 function post(msg: WorkerOut): void {
   (self as DedicatedWorkerGlobalScope).postMessage(msg);
@@ -180,6 +182,106 @@ function step(): void {
   });
 }
 
+function firstSplit(node: TreeNodeJSON | null): TreeNodeJSON | null {
+  if (!node) return null;
+  if (!node.leaf && node.left && node.right) return node;
+  return null;
+}
+
+function firstLeaf(node: TreeNodeJSON | null): TreeNodeJSON | null {
+  if (!node) return null;
+  if (node.leaf || !node.left || !node.right) return node;
+  return firstLeaf(node.left);
+}
+
+function stepMath(round: number, customerIndex: number | null): StepMath {
+  const eta = hyper?.learningRate ?? 0;
+  const alpha = hyper?.l1 ?? 0;
+  const lambda = hyper?.l2 ?? 0;
+  const gamma = hyper?.minSplitGain ?? 0;
+  const empty: StepMath = {
+    round,
+    eta,
+    alpha,
+    lambda,
+    gamma,
+    example: null,
+    split: null,
+    leaf: null,
+  };
+  if (!booster || round < 1) return empty;
+  const tree = booster.trees[round - 1]?.json ?? null;
+  const splitNode = firstSplit(tree);
+  const leafNode = firstLeaf(tree);
+  let example: StepMath["example"] = null;
+  if (customerIndex !== null && customerIndex >= 0 && customerIndex < rows.length) {
+    const row = new Uint8Array(booster.table.features.length);
+    for (let f = 0; f < row.length; f++) row[f] = booster.binning.binned[f][customerIndex];
+    let fPrev = booster.baseScore;
+    for (let t = 0; t < round - 1; t++) {
+      fPrev += eta * predictTreeRawSafe(t, row);
+    }
+    const update = eta * predictTreeRawSafe(round - 1, row);
+    const fNow = fPrev + update;
+    const pPrev = sigmoid(fPrev);
+    const y = rows[customerIndex].y;
+    example = {
+      rowIndex: customerIndex,
+      y,
+      fPrev,
+      fNow,
+      pPrev,
+      pNow: sigmoid(fNow),
+      g: pPrev - y,
+      h: Math.max(pPrev * (1 - pPrev), 1e-16),
+    };
+  }
+  return {
+    round,
+    eta,
+    alpha,
+    lambda,
+    gamma,
+    example,
+    split:
+      splitNode && splitNode.leftG !== undefined
+        ? {
+            feature: splitNode.feature ?? "feature",
+            parentG: splitNode.sumG ?? 0,
+            parentH: splitNode.sumH ?? 0,
+            leftG: splitNode.leftG ?? 0,
+            leftH: splitNode.leftH ?? 0,
+            rightG: splitNode.rightG ?? 0,
+            rightH: splitNode.rightH ?? 0,
+            rawGain: splitNode.gain ?? 0,
+            gainAfterGamma: (splitNode.gain ?? 0) - gamma,
+          }
+        : null,
+    leaf: leafNode
+      ? {
+          g: leafNode.sumG ?? 0,
+          h: leafNode.sumH ?? 0,
+          weight: leafNode.weight ?? 0,
+          shrunk: leafNode.value,
+        }
+      : null,
+  };
+}
+
+function predictTreeRawSafe(treeIndex: number, row: Uint8Array): number {
+  if (!booster) return 0;
+  const tree = booster.trees[treeIndex];
+  if (!tree) return 0;
+  let cur = tree.root;
+  while (cur.split && cur.left && cur.right) {
+    const f = cur.split.feature;
+    const bin = row[f];
+    const goLeft = bin === booster.binning.missingBin[f] ? cur.split.missingLeft : bin <= cur.split.bin;
+    cur = goLeft ? cur.left : cur.right;
+  }
+  return cur.value;
+}
+
 function inspect(round: number, customerIndex: number | null, threshold: number): void {
   if (!booster) throw new Error("Booster is not initialized");
   const m = Math.max(0, Math.min(round, booster.trees.length));
@@ -191,6 +293,7 @@ function inspect(round: number, customerIndex: number | null, threshold: number)
     tree,
     residuals: Array.from(booster.residuals(residualUpTo)),
     customer: customerIndex === null ? null : customerMath(customerIndex, threshold),
+    stepMath: stepMath(m, customerIndex),
   });
 }
 
@@ -225,25 +328,45 @@ function heatmap(xAxis: AxisFeature, yAxis: AxisFeature, size: number): void {
   });
 }
 
-function cv(folds: number): void {
+async function cv(folds: number): Promise<void> {
   if (!booster || !hyper) throw new Error("Booster is not initialized");
-  const report = runCrossValidation(booster.table, hyper, folds, hyper.splitMode, MAX_TREES, (done, total) => {
-    if (done === total || done % Math.max(1, Math.floor(total / 20)) === 0) {
-      post({ type: "cvProgress", done, total });
-    }
-  });
+  const token = ++cvToken;
+  const report = await runCrossValidation(
+    booster.table,
+    hyper,
+    folds,
+    hyper.splitMode,
+    MAX_TREES,
+    (done, total) => {
+      if (token !== cvToken) return;
+      if (done === total || done % Math.max(1, Math.floor(total / 20)) === 0) {
+        post({ type: "cvProgress", done, total });
+      }
+    },
+    () => token !== cvToken,
+  );
+  if (token !== cvToken || report === null) {
+    post({ type: "cvCancelled" });
+    return;
+  }
   post({ type: "cvDone", report });
 }
 
 self.onmessage = (ev: MessageEvent<WorkerIn>) => {
-  try {
-    const msg = ev.data;
-    if (msg.type === "init") init(msg.rows, msg.toggles, msg.hyper);
-    else if (msg.type === "step") step();
-    else if (msg.type === "heatmap") heatmap(msg.xAxis, msg.yAxis, msg.size);
-    else if (msg.type === "inspect") inspect(msg.round, msg.customerIndex, msg.threshold);
-    else if (msg.type === "cv") cv(msg.folds);
-  } catch (err) {
-    post({ type: "error", message: err instanceof Error ? err.message : String(err) });
+  const msg = ev.data;
+  if (msg.type === "cvCancel") {
+    cvToken++;
+    return;
   }
+  void (async () => {
+    try {
+      if (msg.type === "init") init(msg.rows, msg.toggles, msg.hyper);
+      else if (msg.type === "step") step();
+      else if (msg.type === "heatmap") heatmap(msg.xAxis, msg.yAxis, msg.size);
+      else if (msg.type === "inspect") inspect(msg.round, msg.customerIndex, msg.threshold);
+      else if (msg.type === "cv") await cv(msg.folds);
+    } catch (err) {
+      post({ type: "error", message: err instanceof Error ? err.message : String(err) });
+    }
+  })();
 };

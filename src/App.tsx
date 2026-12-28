@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ClassSeparation } from "./components/ClassSeparation";
 import { CvChart } from "./components/CvChart";
 import { Heatmap } from "./components/Heatmap";
 import { ImportanceChart } from "./components/ImportanceChart";
 import { LineChart } from "./components/LineChart";
+import { MathPanel } from "./components/MathPanel";
 import { RocChart } from "./components/RocChart";
 import { TreeDiagram } from "./components/TreeDiagram";
 import { Waterfall } from "./components/Waterfall";
@@ -22,6 +24,7 @@ import {
   type Hyperparams,
   type ImportanceItem,
   type RoundMetrics,
+  type StepMath,
   type SurrogateReport,
   type TreeNodeJSON,
 } from "./types";
@@ -31,6 +34,7 @@ const HEATMAP_SIZE = 72;
 
 type MathTab = "summary" | "step" | "customer";
 type ScoreTab = "roc" | "curves";
+type ScatterView = "probability" | "residual";
 
 function fmt(n: number, d = 3): string {
   return Number.isFinite(n) ? n.toFixed(d) : "—";
@@ -66,7 +70,6 @@ export default function App() {
   const [yTest, setYTest] = useState<number[]>([]);
   const [yTrain, setYTrain] = useState<number[]>([]);
   const [residuals, setResiduals] = useState<number[]>([]);
-  const [inspectResiduals, setInspectResiduals] = useState<number[] | null>(null);
   const [surrogate, setSurrogate] = useState<SurrogateReport | null>(null);
   const [testCustomers, setTestCustomers] = useState<TestCustomer[]>([]);
   const [customerIndex, setCustomerIndex] = useState<number | null>(null);
@@ -87,14 +90,17 @@ export default function App() {
   const [workerError, setWorkerError] = useState<string | null>(null);
   const [mathTab, setMathTab] = useState<MathTab>("summary");
   const [scoreTab, setScoreTab] = useState<ScoreTab>("roc");
-  const [sizeByResidual, setSizeByResidual] = useState(false);
+  const [scatterView, setScatterView] = useState<ScatterView>("probability");
   const [selectedRound, setSelectedRound] = useState(0);
   const [cvMode, setCvMode] = useState<CvMode>("holdout");
+  const [cvFolds, setCvFolds] = useState(5);
   const [cvBusy, setCvBusy] = useState(false);
   const [cvProgress, setCvProgress] = useState({ done: 0, total: 0 });
   const [cvReport, setCvReport] = useState<CvReport | null>(null);
+  const [stepMath, setStepMath] = useState<StepMath | null>(null);
 
   const workerRef = useRef<Worker | null>(null);
+  const cvWorkerRef = useRef<Worker | null>(null);
   const playingRef = useRef(false);
   const treesRef = useRef(0);
   const heatReq = useRef({ xAxis, yAxis });
@@ -157,13 +163,12 @@ export default function App() {
     setYTest([]);
     setYTrain([]);
     setResiduals([]);
-    setInspectResiduals(null);
     setSurrogate(null);
     setCustomerMath(null);
     setHistory([]);
     setHeat(null);
     setCvReport(null);
-    setCvBusy(false);
+    setStepMath(null);
     treesRef.current = 0;
     setWorkerError(null);
 
@@ -207,18 +212,8 @@ export default function App() {
         return;
       }
       if (msg.type === "inspect") {
-        setInspectResiduals(msg.residuals);
+        setStepMath(msg.stepMath);
         if (msg.customer) setCustomerMath(msg.customer);
-        return;
-      }
-      if (msg.type === "cvProgress") {
-        setCvProgress({ done: msg.done, total: msg.total });
-        return;
-      }
-      if (msg.type === "cvDone") {
-        setCvReport(msg.report);
-        setCvBusy(false);
-        setBusy(false);
         return;
       }
       if (msg.type === "stepped") {
@@ -309,7 +304,7 @@ export default function App() {
   const breakEven = depositValue > 0 ? callCost / depositValue : 0.5;
   const stepTree = selectedRound >= 1 ? treesJSON[selectedRound - 1] ?? null : null;
   const zeroedLeaves = countZeroed(stepTree);
-  const heatResiduals = mathTab === "step" && sizeByResidual ? inspectResiduals ?? residuals : residuals;
+  const heatResiduals = residuals;
 
   const pickRandom = (wantYes: boolean) => {
     const pool = testCustomers.filter((c) => (wantYes ? c.y === 1 : c.y === 0));
@@ -319,16 +314,55 @@ export default function App() {
     setMathTab("customer");
   };
 
-  const runCv = () => {
-    const worker = workerRef.current;
-    if (!worker || cvMode === "holdout") return;
-    setPlaying(false);
-    setCvBusy(true);
-    setBusy(true);
-    setCvReport(null);
-    setCvProgress({ done: 0, total: Number(cvMode) * MAX_TREES });
-    worker.postMessage({ type: "cv", folds: Number(cvMode) } satisfies WorkerIn);
-  };
+  useEffect(() => {
+    if (!data || cvMode !== "kfold") {
+      cvWorkerRef.current?.terminate();
+      cvWorkerRef.current = null;
+      setCvBusy(false);
+      if (cvMode === "holdout") setCvReport(null);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      cvWorkerRef.current?.postMessage({ type: "cvCancel" } satisfies WorkerIn);
+      cvWorkerRef.current?.terminate();
+      const worker = new Worker(new URL("./worker/boost.worker.ts", import.meta.url), { type: "module" });
+      cvWorkerRef.current = worker;
+      setCvBusy(true);
+      setCvReport(null);
+      setCvProgress({ done: 0, total: cvFolds * MAX_TREES });
+      worker.onmessage = (ev: MessageEvent<WorkerOut>) => {
+        const msg = ev.data;
+        if (msg.type === "ready") {
+          worker.postMessage({ type: "cv", folds: cvFolds } satisfies WorkerIn);
+          return;
+        }
+        if (msg.type === "cvProgress") {
+          setCvProgress({ done: msg.done, total: msg.total });
+          return;
+        }
+        if (msg.type === "cvDone") {
+          setCvReport(msg.report);
+          setCvBusy(false);
+          return;
+        }
+        if (msg.type === "cvCancelled") {
+          setCvBusy(false);
+          return;
+        }
+        if (msg.type === "error") {
+          setWorkerError(msg.message);
+          setCvBusy(false);
+        }
+      };
+      worker.postMessage({ type: "init", rows: data.rows, toggles, hyper } satisfies WorkerIn);
+    }, 250);
+    return () => {
+      window.clearTimeout(timer);
+      cvWorkerRef.current?.postMessage({ type: "cvCancel" } satisfies WorkerIn);
+      cvWorkerRef.current?.terminate();
+      cvWorkerRef.current = null;
+    };
+  }, [data, toggles, hyper, cvMode, cvFolds, runId]);
 
   if (loadError) {
     return <div className="boot-error">Could not load the Bank Marketing sample: {loadError}</div>;
@@ -351,7 +385,7 @@ export default function App() {
         <div className="transport">
           <button
             className="btn play"
-            disabled={!ready || cvBusy || metrics.trees >= MAX_TREES}
+            disabled={!ready || metrics.trees >= MAX_TREES}
             onClick={() => {
               if (playing) {
                 setPlaying(false);
@@ -363,12 +397,12 @@ export default function App() {
           >
             {playing ? "Pause" : "Play"}
           </button>
-          <button className="btn" disabled={!ready || busy || playing || cvBusy || metrics.trees >= MAX_TREES} onClick={stepOnce}>
+          <button className="btn" disabled={!ready || busy || playing || metrics.trees >= MAX_TREES} onClick={stepOnce}>
             Step +1 tree
           </button>
           <button
             className="btn"
-            disabled={!ready || cvBusy}
+            disabled={!ready}
             onClick={() => {
               setPlaying(false);
               setRunId((n) => n + 1);
@@ -381,13 +415,13 @@ export default function App() {
           </div>
         </div>
         <div className="knobs">
-          <label>
-            Learning rate
+          <label className="knob-eta">
+            Learning rate (η)
             <select
               value={hyper.learningRate}
               onChange={(e) => setHyper({ ...hyper, learningRate: Number(e.target.value) })}
             >
-              {[0.01, 0.03, 0.1, 0.3, 1.0].map((v) => (
+              {[0.01, 0.03, 0.05, 0.1, 0.3, 1.0].map((v) => (
                 <option key={v} value={v}>
                   {v}
                 </option>
@@ -413,27 +447,40 @@ export default function App() {
               value={hyper.minSamplesLeaf}
               onChange={(e) => setHyper({ ...hyper, minSamplesLeaf: Number(e.target.value) })}
             >
-              {[10, 20, 50, 100].map((v) => (
+              {[10, 20, 25, 50, 100].map((v) => (
                 <option key={v} value={v}>
                   {v}
                 </option>
               ))}
             </select>
           </label>
-          <label>
+          <label className="knob-alpha">
             L1 (α)
             <select value={hyper.l1} onChange={(e) => setHyper({ ...hyper, l1: Number(e.target.value) })}>
-              {[0, 0.1, 1.0, 5.0, 10.0].map((v) => (
+              {[0, 0.1, 0.5, 1.0, 5.0, 10.0].map((v) => (
                 <option key={v} value={v}>
                   {v}
                 </option>
               ))}
             </select>
           </label>
-          <label>
+          <label className="knob-lambda">
             L2 (λ)
             <select value={hyper.l2} onChange={(e) => setHyper({ ...hyper, l2: Number(e.target.value) })}>
-              {[0, 0.1, 1.0, 10].map((v) => (
+              {[0, 0.1, 1.0, 5, 10].map((v) => (
+                <option key={v} value={v}>
+                  {v}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="knob-gamma">
+            Min split gain (γ)
+            <select
+              value={hyper.minSplitGain}
+              onChange={(e) => setHyper({ ...hyper, minSplitGain: Number(e.target.value) })}
+            >
+              {[0, 0.05, 0.1, 0.25, 0.5, 1, 2].map((v) => (
                 <option key={v} value={v}>
                   {v}
                 </option>
@@ -443,7 +490,7 @@ export default function App() {
           <label>
             Subsample
             <select value={hyper.subsample} onChange={(e) => setHyper({ ...hyper, subsample: Number(e.target.value) })}>
-              {[0.5, 0.75, 1].map((v) => (
+              {[0.5, 0.75, 0.8, 1].map((v) => (
                 <option key={v} value={v}>
                   {Math.round(v * 100)}%
                 </option>
@@ -611,17 +658,20 @@ export default function App() {
                 </label>
               </div>
             </div>
-            <label className="residual-toggle">
-              <input
-                type="checkbox"
-                checked={sizeByResidual}
-                onChange={(e) => {
-                  setSizeByResidual(e.target.checked);
-                  if (e.target.checked) setMathTab("step");
-                }}
-              />
-              Size points by residual / gradient magnitude |yᵢ − pᵢ|
-            </label>
+            <div className="tab-row compact">
+              <button
+                className={scatterView === "probability" ? "tab on" : "tab"}
+                onClick={() => setScatterView("probability")}
+              >
+                Probability Heatmap
+              </button>
+              <button
+                className={scatterView === "residual" ? "tab on" : "tab"}
+                onClick={() => setScatterView("residual")}
+              >
+                Residual / Error View
+              </button>
+            </div>
             <Heatmap
               rows={data.rows}
               trainIdx={split.trainIdx}
@@ -635,8 +685,11 @@ export default function App() {
               yMin={heat?.yMin ?? 0}
               yMax={heat?.yMax ?? 1}
               residuals={heatResiduals}
-              sizeByResidual={sizeByResidual}
+              view={scatterView}
+              threshold={threshold}
             />
+            <h3 className="subhead">Class separation on the test set</h3>
+            <ClassSeparation yTest={yTest} testProb={testProb} threshold={threshold} trees={metrics.trees} />
             <div className="formula">
               F<sub>m</sub>(x) = F<sub>m−1</sub>(x) + η · h<sub>m</sub>(x)
               <span> · log-loss Newton trees, histogram splits, {hyper.learningRate} shrinkage</span>
@@ -688,19 +741,11 @@ export default function App() {
                     onChange={(e) => setSelectedRound(Number(e.target.value))}
                   />
                 </label>
-                <div className="formula-block">
-                  <div>
-                    F<sub>m</sub>(x) = F<sub>m−1</sub>(x) + η · h<sub>m</sub>(x)
-                  </div>
-                  <div>
-                    w<sub>j</sub> = −sign(G<sub>j</sub>) · max(0, |G<sub>j</sub>| − α) / (H<sub>j</sub> + λ)
-                  </div>
-                  <div className="fine">
-                    Live knobs: η = {hyper.learningRate}, α = {hyper.l1}, λ = {hyper.l2}. This round zeroed {zeroedLeaves}{" "}
-                    {zeroedLeaves === 1 ? "leaf" : "leaves"} with L1. Point size on the canvas uses |yᵢ − pᵢ| from F
-                    <sub>m−1</sub>, so the next tree’s hard customers stand out.
-                  </div>
-                </div>
+                <MathPanel math={stepMath} hyper={hyper} />
+                <p className="fine">
+                  This round zeroed {zeroedLeaves} {zeroedLeaves === 1 ? "leaf" : "leaves"} with L1. Residual view sizes
+                  points by |gᵢ| = |pᵢ − yᵢ| from F<sub>m−1</sub>, so the next tree’s hard customers stand out.
+                </p>
                 <TreeDiagram
                   tree={stepTree}
                   empty="Grow at least one tree, then scrub Round m to inspect hₘ and the residuals it was fit to."
@@ -811,22 +856,40 @@ export default function App() {
               folds for Chronological.
             </p>
             <div className="tab-row compact">
-              {(["holdout", "3", "5"] as CvMode[]).map((mode) => (
-                <button
-                  key={mode}
-                  className={cvMode === mode ? "tab on" : "tab"}
-                  onClick={() => {
-                    setCvMode(mode);
-                    if (mode === "holdout") setCvReport(null);
-                  }}
-                >
-                  {mode === "holdout" ? "Holdout" : `${mode}-Fold CV`}
-                </button>
-              ))}
+              <button
+                className={cvMode === "holdout" ? "tab on" : "tab"}
+                onClick={() => setCvMode("holdout")}
+              >
+                Holdout
+              </button>
+              <button
+                className={cvMode === "kfold" ? "tab on" : "tab"}
+                onClick={() => setCvMode("kfold")}
+              >
+                K-Fold CV
+              </button>
+              {cvMode === "kfold" && (
+                <label className="k-control">
+                  K
+                  <select value={cvFolds} onChange={(e) => setCvFolds(Number(e.target.value))}>
+                    {[2, 3, 4, 5, 6, 7, 8, 9, 10].map((k) => (
+                      <option key={k} value={k}>
+                        {k}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
             </div>
-            <button className="btn" disabled={!ready || cvBusy || cvMode === "holdout"} onClick={runCv}>
-              {cvBusy ? `Running CV ${cvProgress.done}/${cvProgress.total}` : "Run cross-validation"}
-            </button>
+            {cvMode === "kfold" && (
+              <p className="fine cv-progress">
+                {cvBusy
+                  ? `Computing ${cvFolds}-fold CV… ${cvProgress.done}/${cvProgress.total || cvFolds * MAX_TREES}`
+                  : cvReport
+                    ? `${cvReport.folds}-fold CV finished.`
+                    : "K-fold CV starts automatically after the knobs settle."}
+              </p>
+            )}
             {cvReport && (
               <>
                 <CvChart rounds={cvReport.rounds} metric="auc" />

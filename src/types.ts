@@ -45,7 +45,7 @@ export interface FeatureToggles {
 
 export type SplitMode = "stratified" | "chronological";
 
-export type CvMode = "holdout" | "3" | "5";
+export type CvMode = "holdout" | "kfold";
 
 export interface Hyperparams {
   learningRate: number;
@@ -53,6 +53,7 @@ export interface Hyperparams {
   minSamplesLeaf: number;
   l1: number;
   l2: number;
+  minSplitGain: number;
   subsample: number;
   trainRatio: number;
   splitMode: SplitMode;
@@ -82,8 +83,50 @@ export interface TreeNodeJSON {
   missingLeft?: boolean;
   gain?: number;
   zeroed?: boolean;
+  sumG?: number;
+  sumH?: number;
+  leftG?: number;
+  leftH?: number;
+  rightG?: number;
+  rightH?: number;
+  weight?: number;
   left?: TreeNodeJSON;
   right?: TreeNodeJSON;
+}
+
+export interface StepMath {
+  round: number;
+  eta: number;
+  alpha: number;
+  lambda: number;
+  gamma: number;
+  example: {
+    rowIndex: number;
+    y: 0 | 1;
+    fPrev: number;
+    fNow: number;
+    pPrev: number;
+    pNow: number;
+    g: number;
+    h: number;
+  } | null;
+  split: {
+    feature: string;
+    parentG: number;
+    parentH: number;
+    leftG: number;
+    leftH: number;
+    rightG: number;
+    rightH: number;
+    rawGain: number;
+    gainAfterGamma: number;
+  } | null;
+  leaf: {
+    g: number;
+    h: number;
+    weight: number;
+    shrunk: number;
+  } | null;
 }
 
 export interface RocPoint {
@@ -213,12 +256,13 @@ export const DEFAULT_TOGGLES: FeatureToggles = {
 };
 
 export const DEFAULT_HYPER: Hyperparams = {
-  learningRate: 0.1,
-  maxLeafNodes: 31,
-  minSamplesLeaf: 20,
-  l1: 0,
-  l2: 0,
-  subsample: 1,
+  learningRate: 0.05,
+  maxLeafNodes: 15,
+  minSamplesLeaf: 25,
+  l1: 0.5,
+  l2: 5,
+  minSplitGain: 0.05,
+  subsample: 0.8,
   trainRatio: 0.7,
   splitMode: "stratified",
 };

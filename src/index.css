@@ -88,6 +88,10 @@ code { font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: 0.92em;
   font-size: 11px;
   color: var(--muted);
 }
+.knob-eta { color: #7c3aed; }
+.knob-alpha { color: #c2410c; }
+.knob-lambda { color: #0877bd; }
+.knob-gamma { color: #2f7d4a; }
 .knobs select, .axis-picks select, .money-row input {
   min-width: 84px;
   border: 1px solid var(--line);
@@ -231,6 +235,21 @@ code { font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: 0.92em;
 .axis-name { font-weight: 600; color: var(--ink); }
 .formula { margin-top: 8px; font-size: 13px; color: var(--muted); }
 .formula span { font-size: 12px; }
+.subhead { margin: 12px 0 4px; font-size: 13px; }
+.math-panel { display: grid; gap: 8px; margin: 8px 0 10px; }
+.math-panel h3 { margin: 0; font-size: 14px; }
+.math-eq { background: #f7f3ea; border-radius: 10px; padding: 8px 10px; }
+.math-formula { font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: 12px; line-height: 1.5; }
+.math-eq p { margin: 4px 0 0; color: var(--muted); font-size: 12px; }
+.math-live { margin-top: 6px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.sym.eta { color: #7c3aed; font-weight: 700; }
+.sym.alpha { color: #c2410c; font-weight: 700; }
+.sym.lambda { color: #0877bd; font-weight: 700; }
+.sym.gamma { color: #2f7d4a; font-weight: 700; }
+.k-control { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+.k-control select { border: 1px solid var(--line); border-radius: 8px; padding: 4px 8px; background: #fff; }
+.cv-progress { margin-top: 0; }
+
 .formula-block {
   background: #f7f3ea;
   border-radius: 10px;

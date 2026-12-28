@@ -188,6 +188,7 @@ function bestSplit(
   minLeaf: number,
   l1: number,
   l2: number,
+  minSplitGain: number,
 ): Split | null {
   let best: Split | null = null;
   for (let f = 0; f < hist.length; f++) {
@@ -204,7 +205,7 @@ function bestSplit(
         const rightN = n - leftN;
         if (leftN < minLeaf || rightN < minLeaf) continue;
         const gain = splitGain(sumG, sumH, leftG, leftH, l1, l2);
-        if (gain > 1e-12 && (best === null || gain > best.gain)) {
+        if (gain - minSplitGain > 0 && (best === null || gain > best.gain)) {
           best = { feature: f, bin: b, gain, missingLeft, leftN, rightN };
         }
       }
@@ -249,7 +250,15 @@ function toJSON(
 ): TreeNodeJSON {
   if (!node.split || !node.left || !node.right) {
     const value = node.value * lr;
-    return { leaf: true, value, n: node.indices.length, zeroed: Math.abs(value) < 1e-12 };
+    return {
+      leaf: true,
+      value,
+      n: node.indices.length,
+      zeroed: Math.abs(value) < 1e-12,
+      sumG: node.sumG,
+      sumH: node.sumH,
+      weight: node.value,
+    };
   }
   const feat = features[node.split.feature];
   return {
@@ -261,6 +270,13 @@ function toJSON(
     threshold: thresholdOf(edges[node.split.feature], node.split.bin, feat.kind),
     missingLeft: node.split.missingLeft,
     gain: node.split.gain,
+    sumG: node.sumG,
+    sumH: node.sumH,
+    leftG: node.left.sumG,
+    leftH: node.left.sumH,
+    rightG: node.right.sumG,
+    rightH: node.right.sumH,
+    weight: node.value,
     left: toJSON(node.left, features, edges, lr),
     right: toJSON(node.right, features, edges, lr),
   };
@@ -284,6 +300,7 @@ export function growTree(
 ): FittedTree {
   const l1 = hyper.l1;
   const l2 = hyper.l2;
+  const minSplitGain = hyper.minSplitGain;
   let sumG = 0;
   let sumH = 0;
   for (let k = 0; k < trainIdx.length; k++) {
@@ -305,7 +322,7 @@ export function growTree(
   const leaves: Node[] = [root];
   while (leaves.length < hyper.maxLeafNodes) {
     let bestLeaf = -1;
-    let bestGain = 1e-12;
+    let bestGain = minSplitGain;
     let bestSplitFound: Split | null = null;
     for (let i = 0; i < leaves.length; i++) {
       const leaf = leaves[i];
@@ -320,6 +337,7 @@ export function growTree(
         hyper.minSamplesLeaf,
         l1,
         l2,
+        minSplitGain,
       );
       if (split && split.gain > bestGain) {
         bestGain = split.gain;

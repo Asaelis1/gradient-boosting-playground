@@ -7,6 +7,7 @@ import type {
   Hyperparams,
   ImportanceItem,
   RoundMetrics,
+  StepMath,
   SurrogateReport,
   TreeNodeJSON,
 } from "../types";
@@ -40,7 +41,8 @@ export type WorkerIn =
       customerIndex: number | null;
       threshold: number;
     }
-  | { type: "cv"; folds: number };
+  | { type: "cv"; folds: number }
+  | { type: "cvCancel" };
 
 export type WorkerOut =
   | {
@@ -82,6 +84,7 @@ export type WorkerOut =
       tree: TreeNodeJSON | null;
       residuals: number[];
       customer: CustomerMath | null;
+      stepMath: StepMath;
     }
   | {
       type: "heatmap";
@@ -94,4 +97,5 @@ export type WorkerOut =
     }
   | { type: "cvProgress"; done: number; total: number }
   | { type: "cvDone"; report: CvReport }
+  | { type: "cvCancelled" }
   | { type: "error"; message: string };
