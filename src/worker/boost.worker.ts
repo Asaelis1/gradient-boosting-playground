@@ -1,0 +1,249 @@
+/// <reference lib="webworker" />
+
+import { encodeTable, makeRowEncoder, setAxisValue, axisExtent } from "../ml/features";
+import { GradientBooster } from "../ml/gbdt";
+import { makeSplit } from "../ml/split";
+import { sigmoid } from "../ml/metrics";
+import { fitSurrogate } from "../ml/surrogate";
+import { runCrossValidation } from "../ml/cv";
+import { MAX_TREES } from "../types";
+import type {
+  AxisFeature,
+  BankRow,
+  CustomerMath,
+  FeatureToggles,
+  Hyperparams,
+  RoundMetrics,
+  SurrogateReport,
+  TreeNodeJSON,
+} from "../types";
+import type { TestCustomer, WorkerIn, WorkerOut } from "./protocol";
+
+let rows: BankRow[] = [];
+let toggles: FeatureToggles | null = null;
+let hyper: Hyperparams | null = null;
+let booster: GradientBooster | null = null;
+let history: RoundMetrics[] = [];
+let iceRows: BankRow[] = [];
+let trainIdx: Int32Array = new Int32Array();
+let testIdx: Int32Array = new Int32Array();
+
+function post(msg: WorkerOut): void {
+  (self as DedicatedWorkerGlobalScope).postMessage(msg);
+}
+
+function currentMetrics(): RoundMetrics {
+  if (!booster) {
+    return { trees: 0, trainAuc: 0.5, testAuc: 0.5, trainLoss: 0, testLoss: 0 };
+  }
+  const m = booster.metrics();
+  return {
+    trees: m.trees,
+    trainAuc: m.trainAuc,
+    testAuc: m.testAuc,
+    trainLoss: m.trainLoss,
+    testLoss: m.testLoss,
+  };
+}
+
+function importanceList() {
+  if (!booster) return [];
+  const items = [...booster.importance.entries()].map(([group, gain]) => ({ group, gain }));
+  items.sort((a, b) => b.gain - a.gain);
+  return items;
+}
+
+function ensembleProbAll(): Float64Array {
+  if (!booster) return new Float64Array();
+  const out = new Float64Array(booster.table.n);
+  for (let i = 0; i < booster.table.n; i++) out[i] = sigmoid(booster.rawAll[i]);
+  return out;
+}
+
+function surrogateReport(): SurrogateReport {
+  if (!booster) {
+    return { tree: { leaf: true, value: 0.5, n: 0 }, depth: 4, decisionMatch: 0, r2: 0, nTest: 0, testPred: [] };
+  }
+  const fitted = fitSurrogate(booster.table, trainIdx, testIdx, ensembleProbAll(), 4, 40);
+  return {
+    tree: fitted.tree,
+    depth: 4,
+    decisionMatch: fitted.decisionMatch,
+    r2: fitted.r2,
+    nTest: testIdx.length,
+    testPred: Array.from(fitted.testPred),
+  };
+}
+
+function testCustomers(): TestCustomer[] {
+  const out: TestCustomer[] = [];
+  for (let k = 0; k < testIdx.length; k++) {
+    const i = testIdx[k];
+    const row = rows[i];
+    out.push({
+      rowIndex: i,
+      y: row.y,
+      age: row.age,
+      job: row.job,
+      month: row.month,
+      balance: row.balance,
+    });
+  }
+  return out;
+}
+
+function countZeroed(node: TreeNodeJSON): number {
+  if (node.leaf || !node.left || !node.right) return node.zeroed ? 1 : 0;
+  return countZeroed(node.left) + countZeroed(node.right);
+}
+
+function customerMath(rowIndex: number, threshold: number): CustomerMath | null {
+  if (!booster || rowIndex < 0 || rowIndex >= rows.length) return null;
+  const row = rows[rowIndex];
+  const contrib = booster.rowContributions(rowIndex);
+  return {
+    rowIndex,
+    y: row.y,
+    baseScore: contrib.baseScore,
+    contributions: contrib.updates.map((update, i) => ({ round: i + 1, update })),
+    rawScore: contrib.rawScore,
+    probability: contrib.probability,
+    call: contrib.probability >= threshold,
+    threshold,
+    summary: `${row.age}y · ${row.job} · ${row.month} · balance ${row.balance} · actual ${row.y === 1 ? "yes" : "no"}`,
+  };
+}
+
+function init(nextRows: BankRow[], nextToggles: FeatureToggles, nextHyper: Hyperparams): void {
+  rows = nextRows;
+  toggles = nextToggles;
+  hyper = nextHyper;
+  const table = encodeTable(rows, nextToggles);
+  const split = makeSplit(table.y, nextHyper.trainRatio, nextHyper.splitMode, 1);
+  trainIdx = split.trainIdx;
+  testIdx = split.testIdx;
+  booster = new GradientBooster(table, trainIdx, testIdx, nextHyper);
+  const step = Math.max(1, Math.floor(rows.length / 20));
+  iceRows = [];
+  for (let i = 0; i < rows.length; i += step) iceRows.push(rows[i]);
+  const metrics = currentMetrics();
+  history = [metrics];
+  const m = booster.metrics();
+  let sub = 0;
+  for (let i = 0; i < table.n; i++) sub += table.y[i];
+  post({
+    type: "ready",
+    nTrain: trainIdx.length,
+    nTest: testIdx.length,
+    nFeatures: table.features.length,
+    featureNames: table.features.map((f) => f.name),
+    subscribeRate: sub / table.n,
+    metrics,
+    history,
+    trainProb: Array.from(m.trainProb),
+    testProb: Array.from(m.testProb),
+    yTrain: Array.from(m.yTrain),
+    yTest: Array.from(m.yTest),
+    residuals: Array.from(booster.residuals()),
+    testCustomers: testCustomers(),
+    surrogate: surrogateReport(),
+  });
+}
+
+function step(): void {
+  if (!booster) throw new Error("Booster is not initialized");
+  const tree = booster.step();
+  const m = booster.metrics();
+  const metrics: RoundMetrics = {
+    trees: m.trees,
+    trainAuc: m.trainAuc,
+    testAuc: m.testAuc,
+    trainLoss: m.trainLoss,
+    testLoss: m.testLoss,
+  };
+  history = [...history, metrics];
+  post({
+    type: "stepped",
+    trees: m.trees,
+    tree: tree.json,
+    treesJSON: booster.trees.map((t) => t.json),
+    metrics,
+    history,
+    importance: importanceList(),
+    testProb: Array.from(m.testProb),
+    trainProb: Array.from(m.trainProb),
+    yTest: Array.from(m.yTest),
+    yTrain: Array.from(m.yTrain),
+    residuals: Array.from(booster.residuals()),
+    surrogate: surrogateReport(),
+    zeroedLeaves: countZeroed(tree.json),
+  });
+}
+
+function inspect(round: number, customerIndex: number | null, threshold: number): void {
+  if (!booster) throw new Error("Booster is not initialized");
+  const m = Math.max(0, Math.min(round, booster.trees.length));
+  const tree = m >= 1 ? booster.trees[m - 1].json : null;
+  const residualUpTo = m >= 1 ? m - 1 : 0;
+  post({
+    type: "inspect",
+    round: m,
+    tree,
+    residuals: Array.from(booster.residuals(residualUpTo)),
+    customer: customerIndex === null ? null : customerMath(customerIndex, threshold),
+  });
+}
+
+function heatmap(xAxis: AxisFeature, yAxis: AxisFeature, size: number): void {
+  if (!booster || !toggles || iceRows.length === 0) throw new Error("Booster is not initialized");
+  const encode = makeRowEncoder(toggles);
+  const scratch = new Float64Array(booster.table.features.length);
+  const xExt = axisExtent(rows, xAxis);
+  const yExt = axisExtent(rows, yAxis);
+  const values = new Array<number>(size * size);
+  for (let iy = 0; iy < size; iy++) {
+    const yv = yExt.max - ((yExt.max - yExt.min) * iy) / (size - 1);
+    for (let ix = 0; ix < size; ix++) {
+      const xv = xExt.min + ((xExt.max - xExt.min) * ix) / (size - 1);
+      let sum = 0;
+      for (const base of iceRows) {
+        const row = setAxisValue(setAxisValue(base, xAxis, xv), yAxis, yv);
+        encode(row, scratch);
+        sum += sigmoid(booster.predictRawEncoded(scratch));
+      }
+      values[iy * size + ix] = sum / iceRows.length;
+    }
+  }
+  post({
+    type: "heatmap",
+    size,
+    values,
+    xMin: xExt.min,
+    xMax: xExt.max,
+    yMin: yExt.min,
+    yMax: yExt.max,
+  });
+}
+
+function cv(folds: number): void {
+  if (!booster || !hyper) throw new Error("Booster is not initialized");
+  const report = runCrossValidation(booster.table, hyper, folds, hyper.splitMode, MAX_TREES, (done, total) => {
+    if (done === total || done % Math.max(1, Math.floor(total / 20)) === 0) {
+      post({ type: "cvProgress", done, total });
+    }
+  });
+  post({ type: "cvDone", report });
+}
+
+self.onmessage = (ev: MessageEvent<WorkerIn>) => {
+  try {
+    const msg = ev.data;
+    if (msg.type === "init") init(msg.rows, msg.toggles, msg.hyper);
+    else if (msg.type === "step") step();
+    else if (msg.type === "heatmap") heatmap(msg.xAxis, msg.yAxis, msg.size);
+    else if (msg.type === "inspect") inspect(msg.round, msg.customerIndex, msg.threshold);
+    else if (msg.type === "cv") cv(msg.folds);
+  } catch (err) {
+    post({ type: "error", message: err instanceof Error ? err.message : String(err) });
+  }
+};

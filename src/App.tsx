@@ -1,0 +1,988 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { CvChart } from "./components/CvChart";
+import { Heatmap } from "./components/Heatmap";
+import { ImportanceChart } from "./components/ImportanceChart";
+import { LineChart } from "./components/LineChart";
+import { RocChart } from "./components/RocChart";
+import { TreeDiagram } from "./components/TreeDiagram";
+import { Waterfall } from "./components/Waterfall";
+import { operatingPoint, profitCurve, rocCurve, thresholdMetrics } from "./ml/metrics";
+import { makeSplit } from "./ml/split";
+import {
+  AXIS_FEATURES,
+  DEFAULT_HYPER,
+  DEFAULT_TOGGLES,
+  MAX_TREES,
+  type AxisFeature,
+  type CustomerMath,
+  type CvMode,
+  type CvReport,
+  type DatasetFile,
+  type FeatureToggles,
+  type Hyperparams,
+  type ImportanceItem,
+  type RoundMetrics,
+  type SurrogateReport,
+  type TreeNodeJSON,
+} from "./types";
+import type { TestCustomer, WorkerIn, WorkerOut } from "./worker/protocol";
+
+const HEATMAP_SIZE = 72;
+
+type MathTab = "summary" | "step" | "customer";
+type ScoreTab = "roc" | "curves";
+
+function fmt(n: number, d = 3): string {
+  return Number.isFinite(n) ? n.toFixed(d) : "—";
+}
+
+function euro(n: number): string {
+  const sign = n < 0 ? "−" : "";
+  return `${sign}€${Math.abs(n).toLocaleString(undefined, { maximumFractionDigits: 0 })}`;
+}
+
+function countZeroed(node: TreeNodeJSON | null): number {
+  if (!node) return 0;
+  if (node.leaf || !node.left || !node.right) return node.zeroed ? 1 : 0;
+  return countZeroed(node.left) + countZeroed(node.right);
+}
+
+export default function App() {
+  const [data, setData] = useState<DatasetFile | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [toggles, setToggles] = useState<FeatureToggles>(DEFAULT_TOGGLES);
+  const [hyper, setHyper] = useState<Hyperparams>(DEFAULT_HYPER);
+  const [playing, setPlaying] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [ready, setReady] = useState(false);
+  const [nTrain, setNTrain] = useState(0);
+  const [nTest, setNTest] = useState(0);
+  const [nFeatures, setNFeatures] = useState(0);
+  const [history, setHistory] = useState<RoundMetrics[]>([]);
+  const [treesJSON, setTreesJSON] = useState<TreeNodeJSON[]>([]);
+  const [importance, setImportance] = useState<ImportanceItem[]>([]);
+  const [testProb, setTestProb] = useState<number[]>([]);
+  const [trainProb, setTrainProb] = useState<number[]>([]);
+  const [yTest, setYTest] = useState<number[]>([]);
+  const [yTrain, setYTrain] = useState<number[]>([]);
+  const [residuals, setResiduals] = useState<number[]>([]);
+  const [inspectResiduals, setInspectResiduals] = useState<number[] | null>(null);
+  const [surrogate, setSurrogate] = useState<SurrogateReport | null>(null);
+  const [testCustomers, setTestCustomers] = useState<TestCustomer[]>([]);
+  const [customerIndex, setCustomerIndex] = useState<number | null>(null);
+  const [customerMath, setCustomerMath] = useState<CustomerMath | null>(null);
+  const [xAxis, setXAxis] = useState<AxisFeature>("age");
+  const [yAxis, setYAxis] = useState<AxisFeature>("balance");
+  const [heat, setHeat] = useState<{
+    values: number[];
+    size: number;
+    xMin: number;
+    xMax: number;
+    yMin: number;
+    yMax: number;
+  } | null>(null);
+  const [callCost, setCallCost] = useState(8);
+  const [depositValue, setDepositValue] = useState(60);
+  const [threshold, setThreshold] = useState(0.5);
+  const [workerError, setWorkerError] = useState<string | null>(null);
+  const [mathTab, setMathTab] = useState<MathTab>("summary");
+  const [scoreTab, setScoreTab] = useState<ScoreTab>("roc");
+  const [sizeByResidual, setSizeByResidual] = useState(false);
+  const [selectedRound, setSelectedRound] = useState(0);
+  const [cvMode, setCvMode] = useState<CvMode>("holdout");
+  const [cvBusy, setCvBusy] = useState(false);
+  const [cvProgress, setCvProgress] = useState({ done: 0, total: 0 });
+  const [cvReport, setCvReport] = useState<CvReport | null>(null);
+
+  const workerRef = useRef<Worker | null>(null);
+  const playingRef = useRef(false);
+  const treesRef = useRef(0);
+  const heatReq = useRef({ xAxis, yAxis });
+  const inspectReq = useRef({ round: 0, customerIndex: null as number | null, threshold: 0.5 });
+  const [runId, setRunId] = useState(0);
+  heatReq.current = { xAxis, yAxis };
+  inspectReq.current = { round: selectedRound, customerIndex, threshold };
+  playingRef.current = playing;
+
+  useEffect(() => {
+    fetch("/data/bank-sample.json")
+      .then((r) => {
+        if (!r.ok) throw new Error(`Could not load dataset (${r.status})`);
+        return r.json();
+      })
+      .then((json: DatasetFile) => setData(json))
+      .catch((err: unknown) => setLoadError(err instanceof Error ? err.message : String(err)));
+  }, []);
+
+  const split = useMemo(() => {
+    if (!data) return { trainIdx: new Int32Array(), testIdx: new Int32Array() };
+    const y = Uint8Array.from(data.rows.map((r) => r.y));
+    return makeSplit(y, hyper.trainRatio, hyper.splitMode, 1);
+  }, [data, hyper.trainRatio, hyper.splitMode]);
+
+  const requestHeatmap = useCallback(() => {
+    const worker = workerRef.current;
+    if (!worker) return;
+    const { xAxis: x, yAxis: y } = heatReq.current;
+    const msg: WorkerIn = { type: "heatmap", xAxis: x, yAxis: y, size: HEATMAP_SIZE };
+    worker.postMessage(msg);
+  }, []);
+
+  const requestInspect = useCallback(() => {
+    const worker = workerRef.current;
+    if (!worker) return;
+    const { round, customerIndex: idx, threshold: t } = inspectReq.current;
+    worker.postMessage({ type: "inspect", round, customerIndex: idx, threshold: t } satisfies WorkerIn);
+  }, []);
+
+  const stepOnce = useCallback(() => {
+    const worker = workerRef.current;
+    if (!worker || treesRef.current >= MAX_TREES) return;
+    setBusy(true);
+    worker.postMessage({ type: "step" } satisfies WorkerIn);
+  }, []);
+
+  useEffect(() => {
+    if (!data) return;
+    const worker = new Worker(new URL("./worker/boost.worker.ts", import.meta.url), { type: "module" });
+    workerRef.current = worker;
+    setReady(false);
+    setPlaying(false);
+    setBusy(true);
+    setTreesJSON([]);
+    setSelectedRound(0);
+    setImportance([]);
+    setTestProb([]);
+    setTrainProb([]);
+    setYTest([]);
+    setYTrain([]);
+    setResiduals([]);
+    setInspectResiduals(null);
+    setSurrogate(null);
+    setCustomerMath(null);
+    setHistory([]);
+    setHeat(null);
+    setCvReport(null);
+    setCvBusy(false);
+    treesRef.current = 0;
+    setWorkerError(null);
+
+    worker.onmessage = (ev: MessageEvent<WorkerOut>) => {
+      const msg = ev.data;
+      if (msg.type === "error") {
+        setWorkerError(msg.message);
+        setBusy(false);
+        setPlaying(false);
+        setCvBusy(false);
+        return;
+      }
+      if (msg.type === "ready") {
+        setNTrain(msg.nTrain);
+        setNTest(msg.nTest);
+        setNFeatures(msg.nFeatures);
+        setHistory(msg.history);
+        setTrainProb(msg.trainProb);
+        setTestProb(msg.testProb);
+        setYTrain(msg.yTrain);
+        setYTest(msg.yTest);
+        setResiduals(msg.residuals);
+        setTestCustomers(msg.testCustomers);
+        setSurrogate(msg.surrogate);
+        setCustomerIndex((prev) => prev ?? msg.testCustomers[0]?.rowIndex ?? null);
+        setReady(true);
+        setBusy(false);
+        requestHeatmap();
+        requestInspect();
+        return;
+      }
+      if (msg.type === "heatmap") {
+        setHeat({
+          values: msg.values,
+          size: msg.size,
+          xMin: msg.xMin,
+          xMax: msg.xMax,
+          yMin: msg.yMin,
+          yMax: msg.yMax,
+        });
+        return;
+      }
+      if (msg.type === "inspect") {
+        setInspectResiduals(msg.residuals);
+        if (msg.customer) setCustomerMath(msg.customer);
+        return;
+      }
+      if (msg.type === "cvProgress") {
+        setCvProgress({ done: msg.done, total: msg.total });
+        return;
+      }
+      if (msg.type === "cvDone") {
+        setCvReport(msg.report);
+        setCvBusy(false);
+        setBusy(false);
+        return;
+      }
+      if (msg.type === "stepped") {
+        treesRef.current = msg.trees;
+        setHistory(msg.history);
+        setTreesJSON(msg.treesJSON);
+        setSelectedRound(msg.trees);
+        inspectReq.current = { ...inspectReq.current, round: msg.trees };
+        setImportance(msg.importance);
+        setTestProb(msg.testProb);
+        setTrainProb(msg.trainProb);
+        setYTest(msg.yTest);
+        setYTrain(msg.yTrain);
+        setResiduals(msg.residuals);
+        setSurrogate(msg.surrogate);
+        requestHeatmap();
+        requestInspect();
+        if (playingRef.current && msg.trees < MAX_TREES) {
+          window.setTimeout(() => {
+            if (playingRef.current) worker.postMessage({ type: "step" } satisfies WorkerIn);
+            else setBusy(false);
+          }, 40);
+        } else {
+          setBusy(false);
+          if (msg.trees >= MAX_TREES) setPlaying(false);
+        }
+      }
+    };
+
+    worker.postMessage({ type: "init", rows: data.rows, toggles, hyper } satisfies WorkerIn);
+    return () => {
+      worker.terminate();
+      workerRef.current = null;
+    };
+  }, [data, toggles, hyper, runId, requestHeatmap, requestInspect]);
+
+  useEffect(() => {
+    if (ready) requestHeatmap();
+  }, [ready, requestHeatmap, xAxis, yAxis]);
+
+  useEffect(() => {
+    if (ready) requestInspect();
+  }, [ready, requestInspect, selectedRound, customerIndex, threshold, treesJSON.length]);
+
+  const metrics = history[history.length - 1] ?? {
+    trees: 0,
+    trainAuc: 0.5,
+    testAuc: 0.5,
+    trainLoss: 0,
+    testLoss: 0,
+  };
+
+  const profit = useMemo(() => {
+    if (yTest.length === 0) {
+      return {
+        curve: { thresholds: [] as number[], profitPerCustomer: [] as number[], bestThreshold: 0.5, bestProfit: 0 },
+        live: thresholdMetrics([], [], threshold, callCost, depositValue),
+      };
+    }
+    return {
+      curve: profitCurve(yTest, testProb, callCost, depositValue),
+      live: thresholdMetrics(yTest, testProb, threshold, callCost, depositValue),
+    };
+  }, [yTest, testProb, threshold, callCost, depositValue]);
+
+  const roc = useMemo(() => {
+    const train = rocCurve(yTrain, trainProb);
+    const test = rocCurve(yTest, testProb);
+    const operating = yTest.length === 0 ? null : operatingPoint(yTest, testProb, threshold);
+    return { train, test, operating };
+  }, [yTrain, trainProb, yTest, testProb, threshold]);
+
+  const liveCustomer = useMemo(() => {
+    if (!customerMath) return null;
+    return { ...customerMath, threshold, call: customerMath.probability >= threshold };
+  }, [customerMath, threshold]);
+
+  const surrogateMatch = useMemo(() => {
+    if (!surrogate || surrogate.testPred.length === 0 || testProb.length === 0) return surrogate?.decisionMatch ?? 0;
+    let match = 0;
+    const n = Math.min(surrogate.testPred.length, testProb.length);
+    for (let i = 0; i < n; i++) {
+      if ((surrogate.testPred[i] >= threshold) === (testProb[i] >= threshold)) match++;
+    }
+    return n === 0 ? 0 : match / n;
+  }, [surrogate, testProb, threshold]);
+
+  const breakEven = depositValue > 0 ? callCost / depositValue : 0.5;
+  const stepTree = selectedRound >= 1 ? treesJSON[selectedRound - 1] ?? null : null;
+  const zeroedLeaves = countZeroed(stepTree);
+  const heatResiduals = mathTab === "step" && sizeByResidual ? inspectResiduals ?? residuals : residuals;
+
+  const pickRandom = (wantYes: boolean) => {
+    const pool = testCustomers.filter((c) => (wantYes ? c.y === 1 : c.y === 0));
+    if (pool.length === 0) return;
+    const pick = pool[Math.floor(Math.random() * pool.length)];
+    setCustomerIndex(pick.rowIndex);
+    setMathTab("customer");
+  };
+
+  const runCv = () => {
+    const worker = workerRef.current;
+    if (!worker || cvMode === "holdout") return;
+    setPlaying(false);
+    setCvBusy(true);
+    setBusy(true);
+    setCvReport(null);
+    setCvProgress({ done: 0, total: Number(cvMode) * MAX_TREES });
+    worker.postMessage({ type: "cv", folds: Number(cvMode) } satisfies WorkerIn);
+  };
+
+  if (loadError) {
+    return <div className="boot-error">Could not load the Bank Marketing sample: {loadError}</div>;
+  }
+  if (!data) {
+    return <div className="boot">Loading the Bank Marketing sample…</div>;
+  }
+
+  const yearBits = Object.entries(data.fullYearCounts)
+    .map(([year, n]) => `${year}: ${n.toLocaleString()} calls, ${(data.fullYearRates[year] * 100).toFixed(1)}% yes`)
+    .join(" · ");
+
+  return (
+    <div className="page">
+      <header className="topbar">
+        <div className="brand">
+          <div className="brand-kicker">UCI Bank Marketing · histogram gradient boosting</div>
+          <h1>Gradient Boosting Playground</h1>
+        </div>
+        <div className="transport">
+          <button
+            className="btn play"
+            disabled={!ready || cvBusy || metrics.trees >= MAX_TREES}
+            onClick={() => {
+              if (playing) {
+                setPlaying(false);
+              } else {
+                setPlaying(true);
+                if (!busy) stepOnce();
+              }
+            }}
+          >
+            {playing ? "Pause" : "Play"}
+          </button>
+          <button className="btn" disabled={!ready || busy || playing || cvBusy || metrics.trees >= MAX_TREES} onClick={stepOnce}>
+            Step +1 tree
+          </button>
+          <button
+            className="btn"
+            disabled={!ready || cvBusy}
+            onClick={() => {
+              setPlaying(false);
+              setRunId((n) => n + 1);
+            }}
+          >
+            Reset
+          </button>
+          <div className="tree-counter" title="Trees grown">
+            {String(metrics.trees).padStart(3, "0")} / {MAX_TREES}
+          </div>
+        </div>
+        <div className="knobs">
+          <label>
+            Learning rate
+            <select
+              value={hyper.learningRate}
+              onChange={(e) => setHyper({ ...hyper, learningRate: Number(e.target.value) })}
+            >
+              {[0.01, 0.03, 0.1, 0.3, 1.0].map((v) => (
+                <option key={v} value={v}>
+                  {v}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Max leaves
+            <select
+              value={hyper.maxLeafNodes}
+              onChange={(e) => setHyper({ ...hyper, maxLeafNodes: Number(e.target.value) })}
+            >
+              {[3, 7, 15, 31, 63].map((v) => (
+                <option key={v} value={v}>
+                  {v}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Min leaf
+            <select
+              value={hyper.minSamplesLeaf}
+              onChange={(e) => setHyper({ ...hyper, minSamplesLeaf: Number(e.target.value) })}
+            >
+              {[10, 20, 50, 100].map((v) => (
+                <option key={v} value={v}>
+                  {v}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            L1 (α)
+            <select value={hyper.l1} onChange={(e) => setHyper({ ...hyper, l1: Number(e.target.value) })}>
+              {[0, 0.1, 1.0, 5.0, 10.0].map((v) => (
+                <option key={v} value={v}>
+                  {v}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            L2 (λ)
+            <select value={hyper.l2} onChange={(e) => setHyper({ ...hyper, l2: Number(e.target.value) })}>
+              {[0, 0.1, 1.0, 10].map((v) => (
+                <option key={v} value={v}>
+                  {v}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Subsample
+            <select value={hyper.subsample} onChange={(e) => setHyper({ ...hyper, subsample: Number(e.target.value) })}>
+              {[0.5, 0.75, 1].map((v) => (
+                <option key={v} value={v}>
+                  {Math.round(v * 100)}%
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Train share
+            <select
+              value={hyper.trainRatio}
+              onChange={(e) => setHyper({ ...hyper, trainRatio: Number(e.target.value) })}
+            >
+              {[0.5, 0.6, 0.7, 0.8].map((v) => (
+                <option key={v} value={v}>
+                  {Math.round(v * 100)}%
+                </option>
+              ))}
+            </select>
+          </label>
+          <div className="split-toggle">
+            <button
+              className={hyper.splitMode === "stratified" ? "chip on" : "chip"}
+              onClick={() => setHyper({ ...hyper, splitMode: "stratified" })}
+            >
+              Random (stratified)
+            </button>
+            <button
+              className={hyper.splitMode === "chronological" ? "chip on" : "chip"}
+              onClick={() => setHyper({ ...hyper, splitMode: "chronological" })}
+            >
+              Chronological
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {workerError && <div className="banner-error">{workerError}</div>}
+      {toggles.durationLeak && (
+        <div className="banner-leak">
+          Leakage is on: <code>duration</code> is the length of the call, unknown before the phone rings. Watch test AUC
+          climb toward ~0.94 — a score the bank cannot use when deciding whom to call.
+        </div>
+      )}
+
+      <main className="layout">
+        <aside className="col left">
+          <section className="card">
+            <h2>Who should we call?</h2>
+            <p className="story">
+              A Portuguese bank sold term deposits by phone, May 2008 – November 2010. Each call costs money; about one
+              customer in nine says yes. This playground grows one Newton tree at a time on a stratified sample of that
+              campaign.
+            </p>
+            <dl className="stats">
+              <div>
+                <dt>Full file</dt>
+                <dd>{data.fullRows.toLocaleString()} rows</dd>
+              </div>
+              <div>
+                <dt>Playground sample</dt>
+                <dd>{data.sampleRows.toLocaleString()} rows</dd>
+              </div>
+              <div>
+                <dt>Subscribed</dt>
+                <dd>{(data.sampleSubscribeRate * 100).toFixed(1)}%</dd>
+              </div>
+              <div>
+                <dt>Split</dt>
+                <dd>
+                  {nTrain.toLocaleString()} train / {nTest.toLocaleString()} test
+                </dd>
+              </div>
+              <div>
+                <dt>Model inputs</dt>
+                <dd>{nFeatures}</dd>
+              </div>
+            </dl>
+            <p className="fine">{yearBits}</p>
+            <p className="fine">{data.note}</p>
+          </section>
+
+          <section className="card">
+            <h2>Features</h2>
+            <Toggle
+              label="Numeric features"
+              hint="age, balance, day, campaign, pdays, previous"
+              checked={toggles.numeric}
+              onChange={(numeric) => setToggles({ ...toggles, numeric })}
+            />
+            <Toggle
+              label="Categorical features"
+              hint="job, marital, education, contact, month, poutcome, housing, loan, default"
+              checked={toggles.categorical}
+              onChange={(categorical) => setToggles({ ...toggles, categorical })}
+            />
+            <Toggle
+              label="Missing-value cleanup"
+              hint='unknown → missing; pdays = −1 → never_contacted'
+              checked={toggles.missingCleanup}
+              onChange={(missingCleanup) => setToggles({ ...toggles, missingCleanup })}
+            />
+            <Toggle
+              label="Reconstructed year"
+              hint="2008 recession vs 2009–2010, from row order"
+              checked={toggles.year}
+              onChange={(year) => setToggles({ ...toggles, year })}
+            />
+            <Toggle
+              label="+ duration (LEAK)"
+              hint="Call length is known only after the call"
+              checked={toggles.durationLeak}
+              leak
+              onChange={(durationLeak) => {
+                setToggles({ ...toggles, durationLeak });
+                if (durationLeak) {
+                  setXAxis("duration");
+                  setYAxis("age");
+                } else if (xAxis === "duration" || yAxis === "duration") {
+                  setXAxis("age");
+                  setYAxis("balance");
+                }
+              }}
+            />
+          </section>
+
+          <section className="card legend">
+            <h2>Colors</h2>
+            <p>
+              <span className="dot no" /> No / 0 &nbsp; <span className="dot yes" /> Yes / 1
+            </p>
+            <p className="fine">
+              Filled points are training rows; white-rimmed points are test rows. The surface is the average P(subscribe)
+              after setting the two axis features on a sample of customers. Once the surface varies, orange marks the
+              lower probabilities on that plane and blue marks the higher ones. Heavy-tailed axes such as balance are
+              clipped to the 1st–99th percentile. On the Boosting Step tab, larger points mark customers with bigger
+              residuals |y − p|.
+            </p>
+          </section>
+        </aside>
+
+        <section className="col center">
+          <div className="card">
+            <div className="card-head">
+              <h2>Decision surface</h2>
+              <div className="axis-picks">
+                <label>
+                  X
+                  <select value={xAxis} onChange={(e) => setXAxis(e.target.value as AxisFeature)}>
+                    {AXIS_FEATURES.map((f) => (
+                      <option key={f} value={f}>
+                        {f}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  Y
+                  <select value={yAxis} onChange={(e) => setYAxis(e.target.value as AxisFeature)}>
+                    {AXIS_FEATURES.map((f) => (
+                      <option key={f} value={f}>
+                        {f}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+            </div>
+            <label className="residual-toggle">
+              <input
+                type="checkbox"
+                checked={sizeByResidual}
+                onChange={(e) => {
+                  setSizeByResidual(e.target.checked);
+                  if (e.target.checked) setMathTab("step");
+                }}
+              />
+              Size points by residual / gradient magnitude |yᵢ − pᵢ|
+            </label>
+            <Heatmap
+              rows={data.rows}
+              trainIdx={split.trainIdx}
+              testIdx={split.testIdx}
+              xAxis={xAxis}
+              yAxis={yAxis}
+              values={heat?.values ?? null}
+              size={heat?.size ?? HEATMAP_SIZE}
+              xMin={heat?.xMin ?? 0}
+              xMax={heat?.xMax ?? 1}
+              yMin={heat?.yMin ?? 0}
+              yMax={heat?.yMax ?? 1}
+              residuals={heatResiduals}
+              sizeByResidual={sizeByResidual}
+            />
+            <div className="formula">
+              F<sub>m</sub>(x) = F<sub>m−1</sub>(x) + η · h<sub>m</sub>(x)
+              <span> · log-loss Newton trees, histogram splits, {hyper.learningRate} shrinkage</span>
+            </div>
+          </div>
+
+          <div className="card">
+            <div className="tab-row">
+              <button className={mathTab === "summary" ? "tab on" : "tab"} onClick={() => setMathTab("summary")}>
+                Summary Tree (Whole Ensemble)
+              </button>
+              <button className={mathTab === "step" ? "tab on" : "tab"} onClick={() => setMathTab("step")}>
+                Boosting Step Math (1 Tree + Residuals)
+              </button>
+              <button className={mathTab === "customer" ? "tab on" : "tab"} onClick={() => setMathTab("customer")}>
+                One Customer’s Math
+              </button>
+            </div>
+
+            {mathTab === "summary" && (
+              <div>
+                <div className="fidelity">
+                  Matches ensemble decisions on {(surrogateMatch * 100).toFixed(1)}% of test customers at threshold{" "}
+                  {threshold.toFixed(3)}, R² = {fmt(surrogate?.r2 ?? 0)}
+                </div>
+                <p className="fine">
+                  An additive ensemble of {metrics.trees} trees cannot be collapsed into one small tree without
+                  approximation. This depth-{surrogate?.depth ?? 4} surrogate is fit to the ensemble’s current predicted
+                  probabilities so the whole model stays readable.
+                </p>
+                <TreeDiagram
+                  tree={surrogate?.tree ?? null}
+                  mode="surrogate"
+                  empty="The surrogate tree appears once the sample is loaded."
+                />
+              </div>
+            )}
+
+            {mathTab === "step" && (
+              <div>
+                <label className="slider-label">
+                  Round {selectedRound} / {metrics.trees}
+                  <input
+                    type="range"
+                    min={0}
+                    max={Math.max(0, metrics.trees)}
+                    step={1}
+                    value={selectedRound}
+                    onChange={(e) => setSelectedRound(Number(e.target.value))}
+                  />
+                </label>
+                <div className="formula-block">
+                  <div>
+                    F<sub>m</sub>(x) = F<sub>m−1</sub>(x) + η · h<sub>m</sub>(x)
+                  </div>
+                  <div>
+                    w<sub>j</sub> = −sign(G<sub>j</sub>) · max(0, |G<sub>j</sub>| − α) / (H<sub>j</sub> + λ)
+                  </div>
+                  <div className="fine">
+                    Live knobs: η = {hyper.learningRate}, α = {hyper.l1}, λ = {hyper.l2}. This round zeroed {zeroedLeaves}{" "}
+                    {zeroedLeaves === 1 ? "leaf" : "leaves"} with L1. Point size on the canvas uses |yᵢ − pᵢ| from F
+                    <sub>m−1</sub>, so the next tree’s hard customers stand out.
+                  </div>
+                </div>
+                <TreeDiagram
+                  tree={stepTree}
+                  empty="Grow at least one tree, then scrub Round m to inspect hₘ and the residuals it was fit to."
+                />
+              </div>
+            )}
+
+            {mathTab === "customer" && (
+              <div>
+                <div className="customer-picks">
+                  <label>
+                    Test customer
+                    <select
+                      value={customerIndex ?? ""}
+                      onChange={(e) => setCustomerIndex(Number(e.target.value))}
+                    >
+                      {testCustomers.map((c) => (
+                        <option key={c.rowIndex} value={c.rowIndex}>
+                          #{c.rowIndex} · {c.age}y · {c.job} · {c.y === 1 ? "yes" : "no"}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <button className="chip" onClick={() => pickRandom(true)}>
+                    Random subscriber
+                  </button>
+                  <button className="chip" onClick={() => pickRandom(false)}>
+                    Random non-subscriber
+                  </button>
+                </div>
+                <Waterfall math={liveCustomer} />
+              </div>
+            )}
+          </div>
+
+          <div className="card">
+            <h2>Feature importance (gain)</h2>
+            <ImportanceChart items={importance} />
+          </div>
+        </section>
+
+        <aside className="col right">
+          <section className="card">
+            <div className="card-head">
+              <h2>Train vs test</h2>
+              <div className="tab-row compact">
+                <button className={scoreTab === "roc" ? "tab on" : "tab"} onClick={() => setScoreTab("roc")}>
+                  ROC
+                </button>
+                <button className={scoreTab === "curves" ? "tab on" : "tab"} onClick={() => setScoreTab("curves")}>
+                  AUC / loss
+                </button>
+              </div>
+            </div>
+            <div className="metric-pair">
+              <div>
+                <span>Test ROC-AUC</span>
+                <strong>{fmt(metrics.testAuc)}</strong>
+              </div>
+              <div>
+                <span>Train ROC-AUC</span>
+                <strong>{fmt(metrics.trainAuc)}</strong>
+              </div>
+            </div>
+            {scoreTab === "roc" ? (
+              <RocChart
+                train={roc.train.points}
+                test={roc.test.points}
+                trainAuc={roc.train.auc}
+                testAuc={roc.test.auc}
+                operating={roc.operating}
+                threshold={threshold}
+              />
+            ) : (
+              <>
+                <LineChart
+                  series={[
+                    { label: "train AUC", color: "#0877bd", values: history.map((h) => h.trainAuc) },
+                    { label: "test AUC", color: "#f47521", values: history.map((h) => h.testAuc) },
+                  ]}
+                  yMin={0.45}
+                  yMax={1}
+                  xLabel="trees"
+                  yLabel="ROC-AUC"
+                />
+                <div className="legend-inline">
+                  <span className="swatch blue" /> train AUC <span className="swatch orange" /> test AUC
+                </div>
+                <LineChart
+                  series={[
+                    { label: "train loss", color: "#0877bd", values: history.map((h) => h.trainLoss) },
+                    { label: "test loss", color: "#f47521", values: history.map((h) => h.testLoss) },
+                  ]}
+                  xLabel="trees"
+                  yLabel="log-loss"
+                />
+                <div className="legend-inline">
+                  <span className="swatch blue" /> train log-loss <span className="swatch orange" /> test log-loss
+                </div>
+              </>
+            )}
+          </section>
+
+          <section className="card">
+            <h2>Cross-validation</h2>
+            <p className="fine">
+              Holdout uses the current split. K-fold respects the split mode: stratified folds for Random, expanding-window
+              folds for Chronological.
+            </p>
+            <div className="tab-row compact">
+              {(["holdout", "3", "5"] as CvMode[]).map((mode) => (
+                <button
+                  key={mode}
+                  className={cvMode === mode ? "tab on" : "tab"}
+                  onClick={() => {
+                    setCvMode(mode);
+                    if (mode === "holdout") setCvReport(null);
+                  }}
+                >
+                  {mode === "holdout" ? "Holdout" : `${mode}-Fold CV`}
+                </button>
+              ))}
+            </div>
+            <button className="btn" disabled={!ready || cvBusy || cvMode === "holdout"} onClick={runCv}>
+              {cvBusy ? `Running CV ${cvProgress.done}/${cvProgress.total}` : "Run cross-validation"}
+            </button>
+            {cvReport && (
+              <>
+                <CvChart rounds={cvReport.rounds} metric="auc" />
+                <div className="legend-inline">
+                  <span className="swatch blue" /> mean train AUC <span className="swatch orange" /> mean val AUC ± 1 std
+                </div>
+                <CvChart rounds={cvReport.rounds} metric="loss" />
+                <div className="legend-inline">
+                  <span className="swatch orange" /> mean val log-loss ± 1 std
+                </div>
+                <table className="cv-table">
+                  <thead>
+                    <tr>
+                      <th>Fold</th>
+                      <th>Train</th>
+                      <th>Val</th>
+                      <th>Val AUC</th>
+                      <th>Val loss</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {cvReport.foldResults.map((fold) => (
+                      <tr key={fold.fold}>
+                        <td>{fold.fold}</td>
+                        <td>{fold.nTrain}</td>
+                        <td>{fold.nVal}</td>
+                        <td>{fold.valAuc.toFixed(3)}</td>
+                        <td>{fold.valLoss.toFixed(3)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </>
+            )}
+          </section>
+
+          <section className="card">
+            <h2>Business profit</h2>
+            <p className="fine">
+              Call if p × deposit &gt; cost. Break-even is cost / value = {breakEven.toFixed(3)}. The 0.50 default is the
+              wrong business rule. Dragging this threshold slides the operating point on the test ROC curve.
+            </p>
+            <div className="money-row">
+              <label>
+                Call cost (€)
+                <input
+                  type="number"
+                  min={0}
+                  step={1}
+                  value={callCost}
+                  onChange={(e) => setCallCost(Number(e.target.value) || 0)}
+                />
+              </label>
+              <label>
+                Deposit value (€)
+                <input
+                  type="number"
+                  min={1}
+                  step={1}
+                  value={depositValue}
+                  onChange={(e) => setDepositValue(Number(e.target.value) || 1)}
+                />
+              </label>
+            </div>
+            <label className="slider-label">
+              Threshold {threshold.toFixed(3)}
+              <input
+                type="range"
+                min={0.02}
+                max={0.8}
+                step={0.005}
+                value={threshold}
+                onChange={(e) => setThreshold(Number(e.target.value))}
+              />
+            </label>
+            <div className="quick-thresh">
+              <button className="chip" onClick={() => setThreshold(0.5)}>
+                Default 0.50
+              </button>
+              <button className="chip" onClick={() => setThreshold(Number(breakEven.toFixed(3)))}>
+                Break-even
+              </button>
+              <button
+                className="chip"
+                disabled={yTest.length === 0}
+                onClick={() => setThreshold(Number(profit.curve.bestThreshold.toFixed(3)))}
+              >
+                Optimal test
+              </button>
+            </div>
+            <LineChart
+              series={[{ label: "profit", color: "#2f7d4a", values: profit.curve.profitPerCustomer }]}
+              xValues={profit.curve.thresholds}
+              xLabel="threshold"
+              yLabel="€ / customer"
+              vLines={[
+                { x: threshold, color: "#222" },
+                { x: 0.5, color: "#f47521" },
+                { x: breakEven, color: "#0877bd" },
+              ]}
+            />
+            <div className="kpis">
+              <Kpi label="Precision" value={fmt(profit.live.precision)} />
+              <Kpi label="Recall" value={fmt(profit.live.recall)} />
+              <Kpi label="F1" value={fmt(profit.live.f1)} />
+              <Kpi label="Calls made" value={profit.live.calls.toLocaleString()} />
+              <Kpi label="Subscriptions won" value={profit.live.wins.toLocaleString()} />
+              <Kpi label="Total profit" value={euro(profit.live.profit)} />
+              <Kpi label="€ per customer" value={`€${profit.live.profitPerCustomer.toFixed(2)}`} />
+              <Kpi label="Test ROC-AUC" value={fmt(metrics.testAuc)} />
+            </div>
+          </section>
+        </aside>
+      </main>
+
+      <footer className="foot">
+        Data: S. Moro, P. Cortez & P. Rita, UCI Bank Marketing, CC BY 4.0. Sample preserves the reconstructed 2008 / 2009 /
+        2010 year structure. Engine: in-browser histogram GBDT with L1/L2-regularized Newton leaves, matching the
+        notebook’s HistGradientBoostingClassifier story.
+      </footer>
+    </div>
+  );
+}
+
+function Toggle({
+  label,
+  hint,
+  checked,
+  onChange,
+  leak,
+}: {
+  label: string;
+  hint: string;
+  checked: boolean;
+  onChange: (v: boolean) => void;
+  leak?: boolean;
+}) {
+  return (
+    <label className={`toggle ${leak ? "leak" : ""}`}>
+      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+      <span className="toggle-ui" />
+      <span>
+        <strong>
+          {label} {leak && <em className="badge">LEAK</em>}
+        </strong>
+        <small>{hint}</small>
+      </span>
+    </label>
+  );
+}
+
+function Kpi({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="kpi">
+      <span>{label}</span>
+      <strong>{value}</strong>
+    </div>
+  );
+}

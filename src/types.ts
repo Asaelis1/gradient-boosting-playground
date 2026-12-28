@@ -1,0 +1,224 @@
+export type YesNo = "yes" | "no";
+
+export interface BankRow {
+  i: number;
+  age: number;
+  job: string;
+  marital: string;
+  education: string;
+  default: string;
+  balance: number;
+  housing: string;
+  loan: string;
+  contact: string;
+  day: number;
+  month: string;
+  duration: number;
+  campaign: number;
+  pdays: number;
+  previous: number;
+  poutcome: string;
+  year: number;
+  y: 0 | 1;
+}
+
+export interface DatasetFile {
+  source: string;
+  url: string;
+  fullRows: number;
+  fullSubscribeRate: number;
+  fullYearCounts: Record<string, number>;
+  fullYearRates: Record<string, number>;
+  sampleRows: number;
+  sampleSubscribeRate: number;
+  note: string;
+  rows: BankRow[];
+}
+
+export interface FeatureToggles {
+  numeric: boolean;
+  categorical: boolean;
+  missingCleanup: boolean;
+  year: boolean;
+  durationLeak: boolean;
+}
+
+export type SplitMode = "stratified" | "chronological";
+
+export type CvMode = "holdout" | "3" | "5";
+
+export interface Hyperparams {
+  learningRate: number;
+  maxLeafNodes: number;
+  minSamplesLeaf: number;
+  l1: number;
+  l2: number;
+  subsample: number;
+  trainRatio: number;
+  splitMode: SplitMode;
+}
+
+export interface EncodedFeature {
+  name: string;
+  group: string;
+  kind: "numeric" | "binary";
+}
+
+export interface EncodedTable {
+  features: EncodedFeature[];
+  /** Column-major values; NaN means missing. */
+  columns: Float64Array[];
+  y: Uint8Array;
+  n: number;
+}
+
+export interface TreeNodeJSON {
+  leaf: boolean;
+  value: number;
+  n: number;
+  feature?: string;
+  group?: string;
+  threshold?: number;
+  missingLeft?: boolean;
+  gain?: number;
+  zeroed?: boolean;
+  left?: TreeNodeJSON;
+  right?: TreeNodeJSON;
+}
+
+export interface RocPoint {
+  fpr: number;
+  tpr: number;
+  threshold: number;
+}
+
+export interface SurrogateReport {
+  tree: TreeNodeJSON;
+  depth: number;
+  decisionMatch: number;
+  r2: number;
+  nTest: number;
+  testPred: number[];
+}
+
+export interface CustomerContribution {
+  round: number;
+  update: number;
+}
+
+export interface CustomerMath {
+  rowIndex: number;
+  y: 0 | 1;
+  baseScore: number;
+  contributions: CustomerContribution[];
+  rawScore: number;
+  probability: number;
+  call: boolean;
+  threshold: number;
+  summary: string;
+}
+
+export interface CvRound {
+  trees: number;
+  trainAucMean: number;
+  valAucMean: number;
+  valAucStd: number;
+  valLossMean: number;
+  valLossStd: number;
+}
+
+export interface CvFoldResult {
+  fold: number;
+  nTrain: number;
+  nVal: number;
+  valAuc: number;
+  valLoss: number;
+  trainAuc: number;
+}
+
+export interface CvReport {
+  folds: number;
+  mode: SplitMode;
+  rounds: CvRound[];
+  foldResults: CvFoldResult[];
+}
+
+export interface RoundMetrics {
+  trees: number;
+  trainAuc: number;
+  testAuc: number;
+  trainLoss: number;
+  testLoss: number;
+}
+
+export interface ImportanceItem {
+  group: string;
+  gain: number;
+}
+
+export interface Snapshot {
+  trees: number;
+  maxTrees: number;
+  baseScore: number;
+  tree: TreeNodeJSON | null;
+  treesJSON: TreeNodeJSON[];
+  metrics: RoundMetrics;
+  history: RoundMetrics[];
+  importance: ImportanceItem[];
+  testProb: Float64Array;
+  trainProb: Float64Array;
+  heatmap: Float32Array | null;
+  heatmapSize: number;
+}
+
+export const NUMERIC_FEATURES = ["age", "balance", "day", "campaign", "pdays", "previous"] as const;
+export const CATEGORICAL_FEATURES = [
+  "job",
+  "marital",
+  "education",
+  "contact",
+  "month",
+  "poutcome",
+  "housing",
+  "loan",
+  "default",
+] as const;
+
+export const AXIS_FEATURES = [
+  "age",
+  "balance",
+  "day",
+  "campaign",
+  "pdays",
+  "previous",
+  "year",
+  "duration",
+  "education",
+  "month",
+] as const;
+
+export type AxisFeature = (typeof AXIS_FEATURES)[number];
+
+export const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"] as const;
+export const EDUCATION_ORDER = ["primary", "secondary", "tertiary"] as const;
+
+export const MAX_TREES = 100;
+
+export const DEFAULT_TOGGLES: FeatureToggles = {
+  numeric: true,
+  categorical: true,
+  missingCleanup: true,
+  year: true,
+  durationLeak: false,
+};
+
+export const DEFAULT_HYPER: Hyperparams = {
+  learningRate: 0.1,
+  maxLeafNodes: 31,
+  minSamplesLeaf: 20,
+  l1: 0,
+  l2: 0,
+  subsample: 1,
+  trainRatio: 0.7,
+  splitMode: "stratified",
+};
