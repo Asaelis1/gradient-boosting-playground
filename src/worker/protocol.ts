@@ -6,6 +6,7 @@ import type {
   FeatureToggles,
   Hyperparams,
   ImportanceItem,
+  RegStats,
   RoundMetrics,
   StepMath,
   SurrogateReport,
@@ -70,6 +71,7 @@ export type WorkerOut =
       metrics: RoundMetrics;
       history: RoundMetrics[];
       importance: ImportanceItem[];
+      regStats: RegStats;
       testProb: number[];
       trainProb: number[];
       yTest: number[];

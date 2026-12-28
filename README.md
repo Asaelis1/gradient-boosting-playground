@@ -10,7 +10,7 @@ A bank wants to decide **whom to call** before the phone rings.
 
 - **Target.** `y = 1` if the customer subscribed to a term deposit, otherwise `y = 0`.
 - **Honest inputs.** Age, job, marital status, education, balance, housing loan, personal loan, contact type, day and month of the call, campaign contacts, previous outcome, and a reconstructed `year` (2008 / 2009 / 2010).
-- **The leak.** `duration` is the length of the call. It is unknown until after the call, so a model that uses it cannot help the bank choose whom to dial. Turn on **+ duration (LEAK)** and watch test ROC-AUC jump toward ~0.94. That score looks excellent and is useless for the decision.
+- **The leak.** `duration` is the length of the call. It is unknown until after the call, so a model that uses it cannot help the bank choose whom to dial. Turn on **+ duration (LEAK)** and watch test ROC-AUC jump toward `0.94. That score looks excellent and is useless for the decision.
 - **Money.** The notebook’s Part B4 rule uses a call cost of €8 and a deposit value of €60. Break-even probability is `cost / value = 8/60 ≈ 0.133`. Calling everyone with `p ≥ 0.50` is the usual default and the wrong business rule on this imbalanced data.
 
 Source: [UCI Bank Marketing](https://archive.ics.uci.edu/dataset/222/bank+marketing), `bank-full.csv` (45,211 rows, CC BY 4.0). The app ships a 5,201-row sample that keeps chronological order and the reconstructed year mix: 2008 ≈ 5.1% yes, 2009 ≈ 17.1% yes, 2010 ≈ 51.6% yes.
@@ -35,6 +35,9 @@ Open [http://127.0.0.1:4173](http://127.0.0.1:4173). Then:
 7. Watch **Class separation** under the scatter: the No and Yes probability curves start stacked near the base rate and pull apart as trees are added.
 8. Under the scatter, **Choosing the right threshold** draws smooth empirical KDE curves of the test-set scores for Not subscribed (blue) and Subscribed (coral), each normalized per class. The dashed **Classification Threshold** line splits them into the shaded **TN / FN / FP / TP** regions with live counts. Drag the line (or focus it and use the arrow keys) to move the threshold; switch the x-axis between **Probability p** and **Log-odds F(x)**.
 9. Right below it, the live **2×2 Confusion Matrix** shows TP, FN, FP, and TN with counts, share of the test set, and euro impact at the current threshold, followed by a **Compare Thresholds (p)** table (break-even, current slider, default 0.50). Click a row to snap the slider to that threshold. The chart, matrix, ROC operating point, scatter contour, and Business Profit all share one threshold.
+10. Read **Feature importance**: the header shows `X / Y features used · Z pruned`, and a **Regularization impact** line counts `L1 (α) zeroed … leaves · γ blocked … splits · … features pruned`. Every enabled feature group is listed; groups no tree ever split on sink to the bottom with a grey `pruned (0 splits)` badge.
+11. Turn on **+ random_noise (demo)**, a deterministic random column unrelated to `y`. With `α = λ = γ = 0` and 31 leaves, unregularized trees split on it freely; raise **L1 (α)** or **Min split gain (γ)** and watch its split count fall while weak real features become pruned.
+12. Change **Max depth** (1–8, default 4) next to **Max leaves**. Depth 1 grows stumps (one split, two leaves) and prunes many features; deeper trees add interactions, and the train/test AUC gap widens.
 
 Other useful commands:
 
@@ -182,7 +185,7 @@ A useful reading order:
 3. `src/worker/boost.worker.ts` — how one click of **Step** becomes one new tree.
 4. `src/App.tsx` — how the math tabs, ROC dot, and CV panel bind to those numbers.
 
-Default knobs live in `DEFAULT_HYPER` in `src/types.ts`: learning rate 0.05, 15 max leaves, min leaf 25, `α = 0.5`, `λ = 5`, `γ = 0.05`, subsample 80%, 70% train, stratified split. The playground grows at most 100 trees.
+Default knobs live in `DEFAULT_HYPER` in `src/types.ts`: learning rate 0.05, 15 max leaves, min leaf 25, `α = 0.5`, `λ = 5`, `γ = 0.05`, subsample 80%, 70% train, stratified split, max depth 4. The playground grows at most 100 trees.
 
 ## What to try in class
 

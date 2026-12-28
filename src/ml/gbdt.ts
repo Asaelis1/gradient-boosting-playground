@@ -1,4 +1,4 @@
-import type { EncodedFeature, EncodedTable, Hyperparams, TreeNodeJSON } from "../types";
+import type { EncodedFeature, EncodedTable, Hyperparams, ImportanceItem, RegStats, TreeNodeJSON } from "../types";
 import { logLoss, rocAuc, sigmoid } from "./metrics";
 import { subsampleIndices } from "./split";
 
@@ -35,12 +35,18 @@ interface Node {
   left: Node | null;
   right: Node | null;
   hist: HistBin[][] | null;
+  /** Root = 0. */
+  depth: number;
 }
 
 export interface FittedTree {
   root: Node;
   json: TreeNodeJSON;
   gains: Map<string, number>;
+  /** Accepted splits per feature group in this tree. */
+  splits: Map<string, number>;
+  /** Final leaves whose best candidate had raw gain > 0 but was blocked by γ. */
+  gammaBlocked: number;
 }
 
 function quantileEdges(values: number[], maxBins: number): Float64Array {
@@ -189,8 +195,10 @@ function bestSplit(
   l1: number,
   l2: number,
   minSplitGain: number,
-): Split | null {
+): { best: Split | null; bestRawGain: number } {
   let best: Split | null = null;
+  // Best raw gain over every candidate that respects min-leaf, ignoring γ.
+  let bestRawGain = -Infinity;
   for (let f = 0; f < hist.length; f++) {
     const bins = nBins[f];
     const miss = hist[f][missingBin[f]];
@@ -205,6 +213,7 @@ function bestSplit(
         const rightN = n - leftN;
         if (leftN < minLeaf || rightN < minLeaf) continue;
         const gain = splitGain(sumG, sumH, leftG, leftH, l1, l2);
+        if (gain > bestRawGain) bestRawGain = gain;
         if (gain - minSplitGain > 0 && (best === null || gain > best.gain)) {
           best = { feature: f, bin: b, gain, missingLeft, leftN, rightN };
         }
@@ -213,7 +222,7 @@ function bestSplit(
     consider(true);
     if (miss.c > 0) consider(false);
   }
-  return best;
+  return { best, bestRawGain };
 }
 
 function partition(
@@ -282,12 +291,18 @@ function toJSON(
   };
 }
 
-function collectGains(node: Node, features: EncodedFeature[], gains: Map<string, number>): void {
+function collectGains(
+  node: Node,
+  features: EncodedFeature[],
+  gains: Map<string, number>,
+  splits: Map<string, number>,
+): void {
   if (!node.split || !node.left || !node.right) return;
   const group = features[node.split.feature].group;
   gains.set(group, (gains.get(group) ?? 0) + node.split.gain);
-  collectGains(node.left, features, gains);
-  collectGains(node.right, features, gains);
+  splits.set(group, (splits.get(group) ?? 0) + 1);
+  collectGains(node.left, features, gains, splits);
+  collectGains(node.right, features, gains, splits);
 }
 
 export function growTree(
@@ -317,6 +332,7 @@ export function growTree(
     left: null,
     right: null,
     hist: buildHist(trainIdx, binning.binned, grad, hess, binning.missingBin),
+    depth: 0,
   };
 
   const leaves: Node[] = [root];
@@ -327,6 +343,7 @@ export function growTree(
     for (let i = 0; i < leaves.length; i++) {
       const leaf = leaves[i];
       if (!leaf.hist || leaf.indices.length < 2 * hyper.minSamplesLeaf) continue;
+      if (leaf.depth >= hyper.maxDepth) continue;
       const split = bestSplit(
         leaf.hist,
         leaf.sumG,
@@ -339,10 +356,10 @@ export function growTree(
         l2,
         minSplitGain,
       );
-      if (split && split.gain > bestGain) {
-        bestGain = split.gain;
+      if (split.best && split.best.gain > bestGain) {
+        bestGain = split.best.gain;
         bestLeaf = i;
-        bestSplitFound = split;
+        bestSplitFound = split.best;
       }
     }
     if (bestLeaf < 0 || !bestSplitFound) break;
@@ -373,6 +390,7 @@ export function growTree(
       left: null,
       right: null,
       hist: leftHist,
+      depth: leaf.depth + 1,
     };
     const right: Node = {
       indices: parts.right,
@@ -383,6 +401,7 @@ export function growTree(
       left: null,
       right: null,
       hist: rightHist,
+      depth: leaf.depth + 1,
     };
     leaf.split = split;
     leaf.left = left;
@@ -391,10 +410,35 @@ export function growTree(
     leaves.splice(bestLeaf, 1, left, right);
   }
 
+  // Every leaf still open when growth stops is a final leaf. Count those whose best
+  // candidate split had positive raw gain but lost it all to γ.
+  let gammaBlocked = 0;
+  if (minSplitGain > 0) {
+    for (const leaf of leaves) {
+      if (!leaf.hist || leaf.indices.length < 2 * hyper.minSamplesLeaf) continue;
+      // A leaf stopped only by max depth was not blocked by γ.
+      if (leaf.depth >= hyper.maxDepth) continue;
+      const { bestRawGain } = bestSplit(
+        leaf.hist,
+        leaf.sumG,
+        leaf.sumH,
+        leaf.indices.length,
+        binning.nBins,
+        binning.missingBin,
+        hyper.minSamplesLeaf,
+        l1,
+        l2,
+        minSplitGain,
+      );
+      if (bestRawGain > 0 && bestRawGain - minSplitGain <= 0) gammaBlocked++;
+    }
+  }
+
   const json = toJSON(root, table.features, binning.edges, hyper.learningRate);
   const gains = new Map<string, number>();
-  collectGains(root, table.features, gains);
-  return { root, json, gains };
+  const splits = new Map<string, number>();
+  collectGains(root, table.features, gains, splits);
+  return { root, json, gains, splits, gammaBlocked };
 }
 
 export function predictTreeRaw(node: Node, binnedRow: Uint8Array, missingBin: number[]): number {
@@ -426,6 +470,7 @@ export class GradientBooster {
   readonly trees: FittedTree[] = [];
   readonly rawAll: Float64Array;
   readonly importance = new Map<string, number>();
+  readonly splitCounts = new Map<string, number>();
 
   constructor(table: EncodedTable, trainIdx: Int32Array, testIdx: Int32Array, hyper: Hyperparams) {
     this.table = table;
@@ -456,6 +501,9 @@ export class GradientBooster {
     for (const [g, gain] of tree.gains) {
       this.importance.set(g, (this.importance.get(g) ?? 0) + gain);
     }
+    for (const [g, n] of tree.splits) {
+      this.splitCounts.set(g, (this.splitCounts.get(g) ?? 0) + n);
+    }
     const lr = this.hyper.learningRate;
     for (let i = 0; i < this.table.n; i++) {
       const row = new Uint8Array(this.table.features.length);
@@ -463,6 +511,42 @@ export class GradientBooster {
       this.rawAll[i] += lr * predictTreeRaw(tree.root, row, this.binning.missingBin);
     }
     return tree;
+  }
+
+  /** Every enabled feature group (except the constant bias fallback), sorted by gain. */
+  importanceItems(): ImportanceItem[] {
+    const groups: string[] = [];
+    for (const f of this.table.features) {
+      if (f.group === "bias" || groups.includes(f.group)) continue;
+      groups.push(f.group);
+    }
+    const items = groups.map((group) => ({
+      group,
+      gain: this.importance.get(group) ?? 0,
+      splits: this.splitCounts.get(group) ?? 0,
+    }));
+    items.sort((a, b) => b.gain - a.gain || b.splits - a.splits);
+    return items;
+  }
+
+  regStats(): RegStats {
+    let l1ZeroedLeaves = 0;
+    let gammaBlockedSplits = 0;
+    let totalSplits = 0;
+    const countLeaves = (node: TreeNodeJSON) => {
+      if (node.leaf || !node.left || !node.right) {
+        if (node.zeroed && Math.abs(node.sumG ?? 0) <= this.hyper.l1 + 1e-12) l1ZeroedLeaves++;
+        return;
+      }
+      countLeaves(node.left);
+      countLeaves(node.right);
+    };
+    for (const tree of this.trees) {
+      countLeaves(tree.json);
+      gammaBlockedSplits += tree.gammaBlocked;
+    }
+    for (const n of this.splitCounts.values()) totalSplits += n;
+    return { l1ZeroedLeaves, gammaBlockedSplits, totalSplits };
   }
 
   predictRawEncoded(values: Float64Array, upTo = this.trees.length): number {

@@ -12,6 +12,7 @@ const data = JSON.parse(readFileSync(new URL("../public/data/bank-sample.json", 
 const hyper: Hyperparams = {
   learningRate: 0.1,
   maxLeafNodes: 31,
+  maxDepth: 64,
   minSamplesLeaf: 20,
   l1: 0,
   l2: 0,
@@ -44,18 +45,18 @@ const base: FeatureToggles = {
   categorical: false,
   missingCleanup: false,
   year: false,
-  durationLeak: false,
+  durationLeak: false, randomNoise: false,
 };
 
 const honest = run("numbers only", base, 40);
-const full = run("A7-like", { numeric: true, categorical: true, missingCleanup: true, year: true, durationLeak: false }, 60);
-const leak = run("A7 + duration LEAK", { numeric: true, categorical: true, missingCleanup: true, year: true, durationLeak: true }, 60);
+const full = run("A7-like", { numeric: true, categorical: true, missingCleanup: true, year: true, durationLeak: false, randomNoise: false }, 60);
+const leak = run("A7 + duration LEAK", { numeric: true, categorical: true, missingCleanup: true, year: true, durationLeak: true, randomNoise: false }, 60);
 
 if (!(honest > 0.6)) throw new Error(`numbers-only AUC too low: ${honest}`);
 if (!(full > honest + 0.03)) throw new Error(`full model did not beat numbers-only: ${full} vs ${honest}`);
 if (!(leak > 0.88)) throw new Error(`leak AUC should jump toward ~0.94, got ${leak}`);
 
-const table = encodeTable(data.rows, { numeric: true, categorical: true, missingCleanup: true, year: true, durationLeak: false });
+const table = encodeTable(data.rows, { numeric: true, categorical: true, missingCleanup: true, year: true, durationLeak: false, randomNoise: false });
 const { trainIdx, testIdx } = makeSplit(table.y, 0.7, "stratified", 1);
 const plain = new GradientBooster(table, trainIdx, testIdx, hyper);
 const l1Hyper = { ...hyper, l1: 10 };
@@ -111,6 +112,7 @@ if (!(leafCount(gammaLeaves) < leafCount(openLeaves))) throw new Error("minSplit
 const defaults = {
   learningRate: 0.05,
   maxLeafNodes: 15,
+  maxDepth: 64,
   minSamplesLeaf: 25,
   l1: 0.5,
   l2: 5,

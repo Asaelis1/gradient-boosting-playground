@@ -50,9 +50,7 @@ function currentMetrics(): RoundMetrics {
 
 function importanceList() {
   if (!booster) return [];
-  const items = [...booster.importance.entries()].map(([group, gain]) => ({ group, gain }));
-  items.sort((a, b) => b.gain - a.gain);
-  return items;
+  return booster.importanceItems();
 }
 
 function ensembleProbAll(): Float64Array {
@@ -172,6 +170,7 @@ function step(): void {
     metrics,
     history,
     importance: importanceList(),
+    regStats: booster.regStats(),
     testProb: Array.from(m.testProb),
     trainProb: Array.from(m.trainProb),
     yTest: Array.from(m.yTest),

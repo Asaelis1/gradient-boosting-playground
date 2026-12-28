@@ -10,6 +10,18 @@ import {
   type FeatureToggles,
 } from "../types";
 
+/**
+ * Deterministic pseudo-random value in [0, 1) keyed only by the row index.
+ * Uses the splitmix32 finalizer, so it is independent of y and of every real column.
+ */
+export function noiseValue(i: number): number {
+  let x = (Math.imul(i + 1, 0x9e3779b1) ^ 0x5bd1e995) >>> 0;
+  x = Math.imul(x ^ (x >>> 16), 0x85ebca6b) >>> 0;
+  x = Math.imul(x ^ (x >>> 13), 0xc2b2ae35) >>> 0;
+  x = (x ^ (x >>> 16)) >>> 0;
+  return x / 4294967296;
+}
+
 const CAT_LEVELS: Record<(typeof CATEGORICAL_FEATURES)[number], string[]> = {
   job: [
     "admin.",
@@ -85,6 +97,9 @@ function featurePlan(toggles: FeatureToggles): {
   }
   if (toggles.durationLeak) {
     addNumeric("duration", "duration", (row) => row.duration);
+  }
+  if (toggles.randomNoise) {
+    addNumeric("random_noise", "random_noise", (row) => noiseValue(row.i));
   }
 
   if (features.length === 0) {

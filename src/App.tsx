@@ -24,6 +24,7 @@ import {
   type FeatureToggles,
   type Hyperparams,
   type ImportanceItem,
+  type RegStats,
   type RoundMetrics,
   type StepMath,
   type SurrogateReport,
@@ -66,6 +67,7 @@ export default function App() {
   const [history, setHistory] = useState<RoundMetrics[]>([]);
   const [treesJSON, setTreesJSON] = useState<TreeNodeJSON[]>([]);
   const [importance, setImportance] = useState<ImportanceItem[]>([]);
+  const [regStats, setRegStats] = useState<RegStats>({ l1ZeroedLeaves: 0, gammaBlockedSplits: 0, totalSplits: 0 });
   const [testProb, setTestProb] = useState<number[]>([]);
   const [trainProb, setTrainProb] = useState<number[]>([]);
   const [yTest, setYTest] = useState<number[]>([]);
@@ -159,6 +161,7 @@ export default function App() {
     setTreesJSON([]);
     setSelectedRound(0);
     setImportance([]);
+    setRegStats({ l1ZeroedLeaves: 0, gammaBlockedSplits: 0, totalSplits: 0 });
     setTestProb([]);
     setTrainProb([]);
     setYTest([]);
@@ -224,6 +227,7 @@ export default function App() {
         setSelectedRound(msg.trees);
         inspectReq.current = { ...inspectReq.current, round: msg.trees };
         setImportance(msg.importance);
+        setRegStats(msg.regStats);
         setTestProb(msg.testProb);
         setTrainProb(msg.trainProb);
         setYTest(msg.yTest);
@@ -442,6 +446,19 @@ export default function App() {
               ))}
             </select>
           </label>
+          <label title="Maximum depth of each tree (root = 0). 1 = stumps, 2 = shallow interactions, 4 = default, 6–8 = deep trees.">
+            Max depth
+            <select
+              value={hyper.maxDepth}
+              onChange={(e) => setHyper({ ...hyper, maxDepth: Number(e.target.value) })}
+            >
+              {[1, 2, 3, 4, 5, 6, 7, 8].map((v) => (
+                <option key={v} value={v}>
+                  {v}
+                </option>
+              ))}
+            </select>
+          </label>
           <label>
             Min leaf
             <select
@@ -614,6 +631,12 @@ export default function App() {
                   setYAxis("balance");
                 }
               }}
+            />
+            <Toggle
+              label="+ random_noise (demo)"
+              hint="Pure random noise, unrelated to y. Unregularized trees still split on it; raising α or γ cuts its splits, and weak real features drop to pruned (0 splits)."
+              checked={toggles.randomNoise}
+              onChange={(randomNoise) => setToggles({ ...toggles, randomNoise })}
             />
           </section>
 
@@ -800,7 +823,13 @@ export default function App() {
 
           <div className="card">
             <h2>Feature importance (gain)</h2>
-            <ImportanceChart items={importance} />
+            <ImportanceChart items={importance} regStats={regStats} trees={metrics.trees} />
+            <p className="fine">
+              Gain is summed over every split on a feature group. A group with <strong>0 splits</strong> was never chosen
+              by any tree, so regularization (or the competition from stronger features) pruned it. Turn on{" "}
+              <strong>+ random_noise (demo)</strong> with α = λ = γ = 0 and 31 leaves to watch noise earn many splits,
+              then raise α or γ and watch its split count fall while weak real features drop to <em>pruned</em>.
+            </p>
           </div>
         </section>
 

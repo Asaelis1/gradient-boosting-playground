@@ -41,6 +41,8 @@ export interface FeatureToggles {
   missingCleanup: boolean;
   year: boolean;
   durationLeak: boolean;
+  /** Demo feature: deterministic pseudo-random noise, independent of y. */
+  randomNoise: boolean;
 }
 
 export type SplitMode = "stratified" | "chronological";
@@ -50,6 +52,8 @@ export type CvMode = "holdout" | "kfold";
 export interface Hyperparams {
   learningRate: number;
   maxLeafNodes: number;
+  /** Maximum tree depth (root = 0). 1 = stumps. */
+  maxDepth: number;
   minSamplesLeaf: number;
   l1: number;
   l2: number;
@@ -197,6 +201,18 @@ export interface RoundMetrics {
 export interface ImportanceItem {
   group: string;
   gain: number;
+  /** Number of accepted splits on this feature group across all built trees. */
+  splits: number;
+}
+
+/** What regularization did across all built trees. */
+export interface RegStats {
+  /** Leaves whose weight was driven to exactly 0 by L1 (|G_j| <= alpha). */
+  l1ZeroedLeaves: number;
+  /** Final leaves whose best candidate split had raw gain > 0 but raw gain − γ <= 0. */
+  gammaBlockedSplits: number;
+  /** Accepted splits across all built trees. */
+  totalSplits: number;
 }
 
 export interface Snapshot {
@@ -208,6 +224,7 @@ export interface Snapshot {
   metrics: RoundMetrics;
   history: RoundMetrics[];
   importance: ImportanceItem[];
+  regStats: RegStats;
   testProb: Float64Array;
   trainProb: Float64Array;
   heatmap: Float32Array | null;
@@ -253,11 +270,13 @@ export const DEFAULT_TOGGLES: FeatureToggles = {
   missingCleanup: true,
   year: true,
   durationLeak: false,
+  randomNoise: false,
 };
 
 export const DEFAULT_HYPER: Hyperparams = {
   learningRate: 0.05,
   maxLeafNodes: 15,
+  maxDepth: 4,
   minSamplesLeaf: 25,
   l1: 0.5,
   l2: 5,
