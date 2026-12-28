@@ -11,6 +11,11 @@ export function clipProb(p: number): number {
   return Math.min(1 - 1e-15, Math.max(1e-15, p));
 }
 
+export function logit(p: number): number {
+  const c = clipProb(p);
+  return Math.log(c / (1 - c));
+}
+
 export function logLoss(y: ArrayLike<number>, prob: ArrayLike<number>): number {
   const n = y.length;
   if (n === 0) return 0;
@@ -59,6 +64,20 @@ export interface ThresholdMetrics {
   wins: number;
   profit: number;
   profitPerCustomer: number;
+  /** Called and subscribed. */
+  tp: number;
+  /** Called but did not subscribe. */
+  fp: number;
+  /** Skipped and did not subscribe. */
+  tn: number;
+  /** Skipped but would have subscribed. */
+  fn: number;
+  /** FP / (FP + TN). */
+  fpr: number;
+  /** TN / (FP + TN) = 1 − FPR. */
+  specificity: number;
+  /** (TP + TN) / n. */
+  accuracy: number;
 }
 
 export function thresholdMetrics(
@@ -72,6 +91,7 @@ export function thresholdMetrics(
   let tp = 0;
   let fp = 0;
   let fn = 0;
+  let tn = 0;
   let calls = 0;
   for (let i = 0; i < n; i++) {
     const call = prob[i] >= threshold;
@@ -81,11 +101,17 @@ export function thresholdMetrics(
       else fp++;
     } else if (y[i] === 1) {
       fn++;
+    } else {
+      tn++;
     }
   }
   const precision = calls === 0 ? 0 : tp / calls;
   const recall = tp + fn === 0 ? 0 : tp / (tp + fn);
   const f1 = precision + recall === 0 ? 0 : (2 * precision * recall) / (precision + recall);
+  const negatives = fp + tn;
+  const fpr = negatives === 0 ? 0 : fp / negatives;
+  const specificity = negatives === 0 ? 0 : tn / negatives;
+  const accuracy = n === 0 ? 0 : (tp + tn) / n;
   const profit = depositValue * tp - callCost * calls;
   return {
     precision,
@@ -95,6 +121,13 @@ export function thresholdMetrics(
     wins: tp,
     profit,
     profitPerCustomer: n === 0 ? 0 : profit / n,
+    tp,
+    fp,
+    tn,
+    fn,
+    fpr,
+    specificity,
+    accuracy,
   };
 }
 

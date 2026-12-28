@@ -369,3 +369,104 @@ code { font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: 0.92em;
 @media (max-width: 1180px) {
   .layout { grid-template-columns: 1fr; }
 }
+
+/* Empirical KDE threshold chart */
+.kde-wrap { margin-top: 4px; }
+.kde-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; }
+.kde-toggle { margin-bottom: 4px; }
+.kde-toggle .tab { padding: 3px 10px; font-size: 12px; }
+.kde-hint { margin: 0 0 4px; font-size: 11px; }
+.kde-svg {
+  display: block;
+  width: 100%;
+  background: #fff;
+  border: 1px solid #f0ebe1;
+  border-radius: 10px;
+  touch-action: none;
+  cursor: ew-resize;
+  user-select: none;
+}
+.kde-svg:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+.kde-hit { cursor: ew-resize; }
+.kde-handle { cursor: grab; }
+.kde-tick { font: 10px "IBM Plex Sans", sans-serif; fill: #7a7468; }
+.kde-axis { font: 11px "IBM Plex Sans", sans-serif; fill: #6f6a60; }
+.kde-region { font: 700 13px "IBM Plex Sans", sans-serif; paint-order: stroke; stroke: #fff; stroke-width: 3px; stroke-linejoin: round; }
+.kde-region.tn, .kde-region.fp { fill: #064e7a; }
+.kde-region.fn { fill: #b45309; }
+.kde-region.tp { fill: #b3261e; }
+.kde-region-count { font: 11px "IBM Plex Mono", ui-monospace, monospace; fill: #2b2a27; paint-order: stroke; stroke: #fff; stroke-width: 3px; }
+.kde-pill-text { font: 600 11px "IBM Plex Sans", sans-serif; fill: #fff; }
+.swatch.coral { background: #e24a3a; }
+.kde-legend-note { display: block; margin-top: 2px; }
+
+/* Confusion matrix */
+.cm-wrap { margin-top: 4px; }
+.cm-grid {
+  display: grid;
+  grid-template-columns: minmax(96px, 0.8fr) 1fr 1fr;
+  gap: 6px;
+}
+.cm-colhead, .cm-rowhead {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.cm-colhead { align-items: center; text-align: center; padding: 4px 2px; }
+.cm-rowhead { padding: 4px 6px; background: #f7f3ea; border-radius: 8px; }
+.cm-colhead small, .cm-rowhead small { font-weight: 400; color: var(--muted); font-size: 11px; }
+.cm-cell {
+  position: relative;
+  display: grid;
+  gap: 1px;
+  border-radius: 10px;
+  padding: 8px 10px 8px 38px;
+  border: 1px solid transparent;
+  min-height: 84px;
+}
+.cm-tag {
+  position: absolute;
+  left: 8px;
+  top: 8px;
+  font: 700 12px "IBM Plex Mono", ui-monospace, monospace;
+}
+.cm-count { font-size: 22px; font-variant-numeric: tabular-nums; line-height: 1.1; }
+.cm-pct { font-size: 11px; color: var(--muted); }
+.cm-euro { font-size: 12px; font-weight: 600; margin-top: 2px; }
+.cm-note { font-size: 11px; color: var(--muted); }
+.cm-tp { background: #fde3df; border-color: #f2b8b0; }
+.cm-tp .cm-tag, .cm-tp .cm-euro { color: #b3261e; }
+.cm-fn { background: #fdeede; border-color: #f3d2ae; }
+.cm-fn .cm-tag { color: #b45309; }
+.cm-fp { background: #cfe4f3; border-color: #9cc7e3; }
+.cm-fp .cm-tag, .cm-fp .cm-euro { color: #064e7a; }
+.cm-tn { background: #eaf4fb; border-color: #d3e7f4; }
+.cm-tn .cm-tag { color: #0877bd; }
+.cm-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.cm-summary strong { color: var(--ink); font-variant-numeric: tabular-nums; }
+.cm-compare-title { margin: 12px 0 4px; font-size: 13px; }
+.cm-compare-title small { font-weight: 400; color: var(--muted); }
+.cm-table-scroll { overflow-x: auto; }
+.cm-table { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
+.cm-table th, .cm-table td { text-align: right; padding: 5px 6px; border-bottom: 1px solid #f0ebe1; white-space: nowrap; }
+.cm-table th:first-child, .cm-table td:first-child { text-align: left; }
+.cm-table tbody tr { cursor: pointer; }
+.cm-table tbody tr:hover { background: #f7f3ea; }
+.cm-table tbody tr:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
+.cm-table tr.cm-current td { font-weight: 600; }
+.cm-table tr.cm-active td { background: var(--blue-soft); }
+
+@media (max-width: 520px) {
+  .cm-grid { grid-template-columns: minmax(72px, 0.7fr) 1fr 1fr; }
+  .cm-cell { padding-left: 30px; }
+}

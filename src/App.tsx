@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ClassSeparation } from "./components/ClassSeparation";
+import { ConfusionMatrix } from "./components/ConfusionMatrix";
 import { CvChart } from "./components/CvChart";
 import { Heatmap } from "./components/Heatmap";
 import { ImportanceChart } from "./components/ImportanceChart";
@@ -688,8 +689,24 @@ export default function App() {
               view={scatterView}
               threshold={threshold}
             />
-            <h3 className="subhead">Class separation on the test set</h3>
-            <ClassSeparation yTest={yTest} testProb={testProb} threshold={threshold} trees={metrics.trees} />
+            <h3 className="subhead">Choosing the right threshold: class separation on the test set</h3>
+            <ClassSeparation
+              yTest={yTest}
+              testProb={testProb}
+              threshold={threshold}
+              trees={metrics.trees}
+              onChangeThreshold={setThreshold}
+            />
+            <h3 className="subhead">Confusion matrix at threshold p = {threshold.toFixed(3)}</h3>
+            <ConfusionMatrix
+              yTest={yTest}
+              testProb={testProb}
+              threshold={threshold}
+              callCost={callCost}
+              depositValue={depositValue}
+              trees={metrics.trees}
+              onSelectThreshold={setThreshold}
+            />
             <div className="formula">
               F<sub>m</sub>(x) = F<sub>m−1</sub>(x) + η · h<sub>m</sub>(x)
               <span> · log-loss Newton trees, histogram splits, {hyper.learningRate} shrinkage</span>
@@ -959,7 +976,7 @@ export default function App() {
               <input
                 type="range"
                 min={0.02}
-                max={0.8}
+                max={0.85}
                 step={0.005}
                 value={threshold}
                 onChange={(e) => setThreshold(Number(e.target.value))}

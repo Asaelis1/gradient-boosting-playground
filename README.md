@@ -33,6 +33,8 @@ Open [http://127.0.0.1:4173](http://127.0.0.1:4173). Then:
 5. Switch **Cross-validation** to **K-Fold CV** and change **K** from 2 to 10. CV re-runs automatically when K or a hyperparameter changes.
 6. Open **Boosting Step Math** and read **Math Behind This Step**: the four core equations with this round’s live numbers.
 7. Watch **Class separation** under the scatter: the No and Yes probability curves start stacked near the base rate and pull apart as trees are added.
+8. Under the scatter, **Choosing the right threshold** draws smooth empirical KDE curves of the test-set scores for Not subscribed (blue) and Subscribed (coral), each normalized per class. The dashed **Classification Threshold** line splits them into the shaded **TN / FN / FP / TP** regions with live counts. Drag the line (or focus it and use the arrow keys) to move the threshold; switch the x-axis between **Probability p** and **Log-odds F(x)**.
+9. Right below it, the live **2×2 Confusion Matrix** shows TP, FN, FP, and TN with counts, share of the test set, and euro impact at the current threshold, followed by a **Compare Thresholds (p)** table (break-even, current slider, default 0.50). Click a row to snap the slider to that threshold. The chart, matrix, ROC operating point, scatter contour, and Business Profit all share one threshold.
 
 Other useful commands:
 
