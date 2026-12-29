@@ -229,8 +229,8 @@ export function ClassSeparation({ yTest, testProb, policy, trees, onChangePolicy
         <path d={areaPath(dYes)} fill="rgba(244,117,33,0.14)" clipPath={`url(#left-${uid})`} />
         <path d={areaPath(dYes)} fill="rgba(22,128,60,0.24)" clipPath={`url(#right-${uid})`} />
 
-        <path d={linePath(dNo)} fill="none" stroke="#0877bd" strokeWidth={2} />
-        <path d={linePath(dYes)} fill="none" stroke="#d9480f" strokeWidth={2} />
+        <path d={linePath(dNo)} fill="none" stroke="#E69F00" strokeWidth={2} />
+        <path d={linePath(dYes)} fill="none" stroke="#56B4E9" strokeWidth={2} strokeDasharray="6 3" />
 
         {policy.kind === "threshold" && (
           <g>

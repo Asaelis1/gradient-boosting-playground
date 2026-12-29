@@ -95,8 +95,8 @@ export function TreeDiagram({
                 width={120}
                 height={32}
                 rx={6}
-                fill={zeroed ? "#ece7dc" : leaf ? (pos ? "#d7ebf7" : "#fde4d2") : "#fff"}
-                stroke={zeroed ? "#9a9386" : leaf ? (pos ? "#0877bd" : "#f47521") : "#b9b1a3"}
+                fill={zeroed ? "#ece7dc" : leaf ? (pos ? "#d7eef8" : "#f8ecd0") : "#fff"}
+                stroke={zeroed ? "#9a9386" : leaf ? (pos ? "#56B4E9" : "#E69F00") : "#b9b1a3"}
               />
               <text textAnchor="middle" y={4} fontSize={10} fill="#2b2a27" fontFamily="IBM Plex Sans, sans-serif">
                 {label(n.node, mode)}

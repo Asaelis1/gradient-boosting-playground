@@ -13,23 +13,13 @@ interface Props {
   onSwitchTo2D: () => void;
 }
 
-/** Explicit 0..1 probability color map (orange -> cream -> deep blue) matching 0..1 scale. */
+/** Sequential 0..1 probability scale: cream at 0, Okabe–Ito blue at 1. */
 function probColor01(p: number): [number, number, number] {
   const u = Math.max(0, Math.min(1, p));
-  // 0.0: #e86b25 (232,107,37), 0.35: #f7f4eb (247,244,235), 1.0: #0a6eb4 (10,110,180)
-  if (u < 0.35) {
-    const k = u / 0.35;
-    return [
-      (232 + (247 - 232) * k) / 255,
-      (107 + (244 - 107) * k) / 255,
-      (37 + (235 - 37) * k) / 255,
-    ];
-  }
-  const k = (u - 0.35) / 0.65;
   return [
-    (247 + (10 - 247) * k) / 255,
-    (244 + (110 - 244) * k) / 255,
-    (235 + (180 - 235) * k) / 255,
+    (246 + (0 - 246) * u) / 255,
+    (243 + (114 - 243) * u) / 255,
+    (236 + (178 - 236) * u) / 255,
   ];
 }
 

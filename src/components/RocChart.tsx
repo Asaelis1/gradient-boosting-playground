@@ -68,8 +68,8 @@ export function RocChart({ train, test, trainAuc, testAuc, operating, policy, he
       });
       ctx.stroke();
     };
-    draw(train, "#0877bd");
-    draw(test, "#f47521");
+    draw(train, "#0072B2");
+    draw(test, "#D55E00");
 
     if (operating) {
       ctx.fillStyle = "#2b2a27";

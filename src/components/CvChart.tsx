@@ -101,8 +101,8 @@ export function CvChart({ rounds, metric, height = 160 }: Props) {
       });
       ctx.stroke();
     };
-    if (metric === "auc") stroke(trains, "#0877bd");
-    stroke(means, "#f47521");
+    if (metric === "auc") stroke(trains, "#0072B2");
+    stroke(means, "#009E73");
 
     ctx.fillStyle = "#7a7468";
     ctx.font = "10px IBM Plex Sans, sans-serif";

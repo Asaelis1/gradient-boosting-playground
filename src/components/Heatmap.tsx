@@ -3,24 +3,15 @@ import { axisValue, formatAxisTick } from "../ml/features";
 import { policyCalls, policyLabel } from "../ml/metrics";
 import { FEATURE_UNITS, type AxisFeature, type BankRow, type DecisionPolicy, type SurfaceGrid } from "../types";
 
-const ORANGE = [244, 117, 33];
-const BLUE = [8, 119, 189];
+const LOW = [246, 243, 236];
+const HIGH = [0, 114, 178];
 
 function mix(t: number): [number, number, number] {
   const u = Math.max(0, Math.min(1, t));
-  if (u < 0.5) {
-    const k = u / 0.5;
-    return [
-      Math.round(ORANGE[0] + (255 - ORANGE[0]) * k),
-      Math.round(ORANGE[1] + (255 - ORANGE[1]) * k),
-      Math.round(ORANGE[2] + (255 - ORANGE[2]) * k),
-    ];
-  }
-  const k = (u - 0.5) / 0.5;
   return [
-    Math.round(255 + (BLUE[0] - 255) * k),
-    Math.round(255 + (BLUE[1] - 255) * k),
-    Math.round(255 + (BLUE[2] - 255) * k),
+    Math.round(LOW[0] + (HIGH[0] - LOW[0]) * u),
+    Math.round(LOW[1] + (HIGH[1] - LOW[1]) * u),
+    Math.round(LOW[2] + (HIGH[2] - LOW[2]) * u),
   ];
 }
 
@@ -192,7 +183,7 @@ export function Heatmap({
           const y = (1 - (yv - yMin) / ySpan) * css;
           ctx.beginPath();
           ctx.arc(x, y, test ? 2.4 : 2.7, 0, Math.PI * 2);
-          ctx.fillStyle = row.y === 1 ? "rgba(8,119,189,0.9)" : "rgba(244,117,33,0.9)";
+          ctx.fillStyle = row.y === 1 ? "rgba(86,180,233,0.95)" : "rgba(230,159,0,0.95)";
           ctx.fill();
           ctx.lineWidth = test ? 1.2 : 0.8;
           ctx.strokeStyle = test ? "rgba(255,255,255,0.95)" : "rgba(40,40,40,0.35)";
@@ -215,7 +206,7 @@ export function Heatmap({
         const radius = 1.5 + 6.4 * (residual / maxRes);
         ctx.beginPath();
         ctx.arc(x, y, radius, 0, Math.PI * 2);
-        ctx.fillStyle = row.y === 1 ? "rgba(8,119,189,0.9)" : "rgba(244,117,33,0.9)";
+        ctx.fillStyle = row.y === 1 ? "rgba(86,180,233,0.95)" : "rgba(230,159,0,0.95)";
         ctx.fill();
         ctx.lineWidth = misclassified ? 2 : 1.1;
         ctx.strokeStyle = misclassified ? "#2b2a27" : "rgba(255,255,255,0.92)";

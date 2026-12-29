@@ -34,7 +34,9 @@ function readFileSha(): string | null {
 }
 
 function getBuildSha(): string {
-  return readEnvSha() ?? readGitSha() ?? readFileSha() ?? "dev";
+  // Host builds have no git metadata. A committed build-sha.txt is the stamp
+  // the published footer can actually read; git is the local fallback.
+  return readEnvSha() ?? readFileSha() ?? readGitSha() ?? "dev";
 }
 
 export default defineConfig({

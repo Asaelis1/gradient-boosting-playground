@@ -349,6 +349,105 @@ export function logit(p: number): number {
   return Math.log(c / (1 - c));
 }
 
+export interface PrPoint {
+  recall: number;
+  precision: number;
+  threshold: number;
+}
+
+export interface CalibrationBin {
+  lo: number;
+  hi: number;
+  meanPred: number;
+  observed: number;
+  count: number;
+}
+
+/** Precision–recall curve, high score to low. Empty when a class is missing. */
+export function prCurve(y: ArrayLike<number>, prob: ArrayLike<number>, maxPoints = 90): PrPoint[] {
+  const n = y.length;
+  if (n === 0) return [];
+  let pos = 0;
+  for (let i = 0; i < n; i++) if (y[i] === 1) pos++;
+  if (pos === 0 || pos === n) return [];
+  const order = Array.from({ length: n }, (_, i) => i).sort((a, b) => prob[b] - prob[a]);
+  const points: PrPoint[] = [{ recall: 0, precision: 1, threshold: 1 }];
+  let tp = 0;
+  let fp = 0;
+  for (let k = 0; k < n; k++) {
+    const i = order[k];
+    if (y[i] === 1) tp++;
+    else fp++;
+    const recall = tp / pos;
+    const precision = tp / (tp + fp);
+    points.push({ recall, precision, threshold: prob[i] });
+  }
+  if (points.length <= maxPoints) return points;
+  const step = (points.length - 1) / (maxPoints - 1);
+  const sampled: PrPoint[] = [];
+  for (let i = 0; i < maxPoints; i++) sampled.push(points[Math.round(i * step)]);
+  return sampled;
+}
+
+/** Average precision: sum of precision at each positive, divided by the positive count. */
+export function averagePrecision(y: ArrayLike<number>, prob: ArrayLike<number>): number | null {
+  const n = y.length;
+  if (n === 0) return null;
+  let pos = 0;
+  for (let i = 0; i < n; i++) if (y[i] === 1) pos++;
+  if (pos === 0) return null;
+  const order = Array.from({ length: n }, (_, i) => i).sort((a, b) => prob[b] - prob[a]);
+  let tp = 0;
+  let seen = 0;
+  let sum = 0;
+  for (const i of order) {
+    seen++;
+    if (y[i] === 1) {
+      tp++;
+      sum += tp / seen;
+    }
+  }
+  return sum / pos;
+}
+
+export function brierScore(y: ArrayLike<number>, prob: ArrayLike<number>): number | null {
+  const n = y.length;
+  if (n === 0) return null;
+  let sum = 0;
+  for (let i = 0; i < n; i++) {
+    const d = prob[i] - y[i];
+    sum += d * d;
+  }
+  return sum / n;
+}
+
+export function calibrationBins(y: ArrayLike<number>, prob: ArrayLike<number>, bins = 10): CalibrationBin[] {
+  const out: CalibrationBin[] = [];
+  for (let b = 0; b < bins; b++) {
+    const lo = b / bins;
+    const hi = (b + 1) / bins;
+    let count = 0;
+    let pred = 0;
+    let obs = 0;
+    for (let i = 0; i < y.length; i++) {
+      const p = prob[i];
+      const inBin = b === bins - 1 ? p >= lo && p <= hi : p >= lo && p < hi;
+      if (!inBin) continue;
+      count++;
+      pred += p;
+      obs += y[i];
+    }
+    out.push({
+      lo,
+      hi,
+      meanPred: count ? pred / count : (lo + hi) / 2,
+      observed: count ? obs / count : 0,
+      count,
+    });
+  }
+  return out;
+}
+
 export function r2Score(yTrue: ArrayLike<number>, yPred: ArrayLike<number>): number {
   const n = yTrue.length;
   if (n === 0) return 0;
