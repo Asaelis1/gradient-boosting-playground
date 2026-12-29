@@ -35,6 +35,19 @@ export interface DatasetFile {
   rows: BankRow[];
 }
 
+export interface CompactDatasetFile {
+  format: "columnar-v1";
+  source: string;
+  url: string;
+  fullRows: number;
+  fullSubscribeRate: number;
+  fullYearCounts: Record<string, number>;
+  fullYearRates: Record<string, number>;
+  note: string;
+  dicts: Record<string, string[]>;
+  cols: Record<string, number[]>;
+}
+
 export interface FeatureToggles {
   numeric: boolean;
   categorical: boolean;
@@ -48,6 +61,129 @@ export interface FeatureToggles {
 export type SplitMode = "stratified" | "chronological";
 
 export type CvMode = "holdout" | "kfold";
+
+/** Explicit decision policy — never clamped to [0.02, 0.85] and never rounded before applying. */
+export type DecisionPolicy =
+  | { kind: "call-none" }
+  | { kind: "call-all" }
+  | { kind: "threshold"; value: number };
+
+export type PolicySource = "break-even" | "dev-oof" | "manual" | "hindsight-test";
+
+export type ExtremeMode = "none" | "winsorize" | "signed_log";
+export type ImputeMode = "native" | "median" | "iterative_sklearn";
+
+export const CONTINUOUS_PREPROCESS_FEATURES = [
+  "age",
+  "balance",
+  "day",
+  "campaign",
+  "previous",
+] as const;
+
+export type ContinuousPreprocessFeature = (typeof CONTINUOUS_PREPROCESS_FEATURES)[number];
+
+export interface PreprocessConfig {
+  extremeMode: ExtremeMode;
+  winsorLowerPct: number;
+  winsorUpperPct: number;
+  extremeFeatures: ContinuousPreprocessFeature[];
+  imputeMode: ImputeMode;
+  addMissingIndicators: boolean;
+  iterMaxIter: number;
+  iterTol: number;
+  iterSeed: number;
+  iterInitialStrategy: "mean" | "median";
+}
+
+export const DEFAULT_PREPROCESS: PreprocessConfig = {
+  extremeMode: "none",
+  winsorLowerPct: 1,
+  winsorUpperPct: 99,
+  extremeFeatures: ["balance", "campaign", "previous"],
+  imputeMode: "native",
+  addMissingIndicators: true,
+  iterMaxIter: 10,
+  iterTol: 1e-3,
+  iterSeed: 42,
+  iterInitialStrategy: "median",
+};
+
+export interface NumericSummaryStats {
+  min: number;
+  p01: number;
+  median: number;
+  p99: number;
+  max: number;
+  mean: number;
+  std: number;
+}
+
+export interface ExtremeFeatureReport {
+  feature: ContinuousPreprocessFeature;
+  mode: ExtremeMode;
+  lowerBound: number | null;
+  upperBound: number | null;
+  cappedLowCount: number;
+  cappedHighCount: number;
+  changedCount: number;
+  totalTrain: number;
+  pctChanged: number;
+  before: NumericSummaryStats;
+  after: NumericSummaryStats;
+  examples: { rowId: number; before: number; after: number }[];
+}
+
+export interface MissingColumnSummary {
+  column: string;
+  trainMissing: number;
+  testMissing: number;
+  eligible: boolean;
+  note: string;
+}
+
+export interface ImputeReport {
+  mode: ImputeMode;
+  runtimeLabel: string;
+  runtimeMs: number;
+  iterations: number | null;
+  warnings: string[];
+  eligibleNumericColumns: string[];
+  missingSummaries: MissingColumnSummary[];
+  filledCellsTrain: number;
+  filledCellsTest: number;
+  exampleFilledCells: { rowId: number; split: "dev" | "test"; column: string; imputed: number }[];
+  sklearnVersion?: string;
+  pyodideVersion?: string;
+}
+
+export interface MaskDemoColumnError {
+  column: string;
+  maskedCount: number;
+  medianRmse: number;
+  medianMae: number;
+  learnedRmse: number | null;
+  learnedMae: number | null;
+}
+
+export interface MaskDemoReport {
+  maskRate: number;
+  seed: number;
+  nDevRows: number;
+  assumptionNote: string;
+  runtimeMs: number;
+  learnedIterations: number | null;
+  sklearnVersion?: string;
+  columns: MaskDemoColumnError[];
+  examples: { rowId: number; column: string; truth: number; medianPred: number; learnedPred: number | null }[];
+}
+
+export interface PreprocessReport {
+  version: number;
+  config: PreprocessConfig;
+  extremeReports: ExtremeFeatureReport[];
+  imputeReport: ImputeReport;
+}
 
 export interface Hyperparams {
   learningRate: number;
@@ -106,6 +242,9 @@ export interface StepMath {
   alpha: number;
   lambda: number;
   gamma: number;
+  /** Whether the split & leaf examples come directly from the selected customer's path through this tree. */
+  alignedWithCustomer: boolean;
+  customerLabel: string;
   example: {
     rowIndex: number;
     y: 0 | 1;
@@ -163,7 +302,7 @@ export interface CustomerMath {
   rawScore: number;
   probability: number;
   call: boolean;
-  threshold: number;
+  policy: DecisionPolicy;
   summary: string;
 }
 
@@ -190,6 +329,30 @@ export interface CvReport {
   mode: SplitMode;
   rounds: CvRound[];
   foldResults: CvFoldResult[];
+  /** Out-of-fold predicted probabilities on development rows at bestTrees. */
+  bestTrees: number;
+  oofY: number[];
+  oofProb: number[];
+  /** Baseline CV results evaluated on the exact same folds & fold-local preprocessing. */
+  baselines?: BaselineCvSummary[];
+}
+
+export interface BaselineCvSummary {
+  name: string;
+  valAucMean: number | null;
+  valAucStd: number | null;
+  valLossMean: number;
+}
+
+export interface BaselineResult {
+  name: string;
+  kind: "logistic" | "single_tree";
+  trainAuc: number | null;
+  testAuc: number | null;
+  trainLoss: number;
+  testLoss: number;
+  testProb: number[];
+  note: string;
 }
 
 export interface RoundMetrics {
@@ -235,20 +398,20 @@ export interface RegStats {
   stoppedByGain: number;
 }
 
-export interface Snapshot {
-  trees: number;
-  maxTrees: number;
-  baseScore: number;
-  tree: TreeNodeJSON | null;
-  treesJSON: TreeNodeJSON[];
-  metrics: RoundMetrics;
-  history: RoundMetrics[];
-  importance: ImportanceItem[];
-  regStats: RegStats;
-  testProb: Float64Array;
-  trainProb: Float64Array;
-  heatmap: Float32Array | null;
-  heatmapSize: number;
+export interface SurfaceGrid {
+  runId: number;
+  preprocessorVersion: number;
+  round: number;
+  xAxis: AxisFeature;
+  yAxis: AxisFeature;
+  size: number;
+  backgroundSize: number;
+  xMin: number;
+  xMax: number;
+  yMin: number;
+  yMax: number;
+  /** Row-major Float32Array of length size * size; iy=0 is yMax (top), iy=size-1 is yMin (bottom), ix=0 is xMin, ix=size-1 is xMax. */
+  values: Float32Array;
 }
 
 export const NUMERIC_FEATURES = ["age", "balance", "day", "campaign", "pdays", "previous"] as const;
@@ -279,6 +442,19 @@ export const AXIS_FEATURES = [
 
 export type AxisFeature = (typeof AXIS_FEATURES)[number];
 
+export const FEATURE_UNITS: Record<AxisFeature, string> = {
+  age: "years",
+  balance: "€",
+  day: "day of month",
+  campaign: "calls",
+  pdays: "days",
+  previous: "prior contacts",
+  year: "year",
+  duration: "seconds (leakage)",
+  education: "level",
+  month: "month",
+};
+
 export const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"] as const;
 export const EDUCATION_ORDER = ["primary", "secondary", "tertiary"] as const;
 
@@ -303,5 +479,5 @@ export const DEFAULT_HYPER: Hyperparams = {
   minSplitGain: 0.05,
   subsample: 0.8,
   trainRatio: 0.7,
-  splitMode: "stratified",
+  splitMode: "chronological",
 };

@@ -726,6 +726,40 @@ export class GradientBooster {
     return out;
   }
 
+
+  /** Trace a specific row through tree #round (1-indexed) to get its exact first split and terminal leaf. */
+  traceRowInTree(
+    rowIndex: number,
+    round: number,
+  ): { firstSplit: TreeNodeJSON | null; leaf: TreeNodeJSON | null } {
+    const idx = round - 1;
+    if (idx < 0 || idx >= this.trees.length) return { firstSplit: null, leaf: null };
+    const tree = this.trees[idx];
+    const binned = new Uint8Array(this.table.features.length);
+    for (let f = 0; f < binned.length; f++) binned[f] = this.binning.binned[f][rowIndex];
+
+    let curNode = tree.root;
+    let curJson = tree.json;
+    let firstSplit: TreeNodeJSON | null = null;
+
+    while (curNode.split && curNode.left && curNode.right && curJson.left && curJson.right) {
+      if (firstSplit === null) firstSplit = curJson;
+      const sp = curNode.split;
+      const b = binned[sp.feature];
+      let goLeft: boolean;
+      if (b === this.binning.missingBin[sp.feature]) {
+        goLeft = sp.missingLeft;
+      } else if (sp.missingOnly) {
+        goLeft = !sp.missingLeft;
+      } else {
+        goLeft = b <= sp.bin;
+      }
+      curNode = goLeft ? curNode.left : curNode.right;
+      curJson = goLeft ? curJson.left : curJson.right;
+    }
+    return { firstSplit, leaf: curJson };
+  }
+
   metrics() {
     const trainProb = this.probabilities(this.trainIdx);
     const testProb = this.probabilities(this.testIdx);
