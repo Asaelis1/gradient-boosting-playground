@@ -1,19 +1,46 @@
 import { execSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
-function getBuildSha(): string {
+const SHA_FILE = resolve(process.cwd(), "build-sha.txt");
+
+function normalizeSha(value: string | undefined | null): string | null {
+  const sha = value?.trim();
+  if (!sha) return null;
+  if (!/^[0-9a-f]{7,40}$/i.test(sha)) return null;
+  return sha.slice(0, 7).toLowerCase();
+}
+
+function readEnvSha(): string | null {
+  return normalizeSha(process.env.VITE_BUILD_SHA) ?? normalizeSha(process.env.BUILD_SHA);
+}
+
+function readGitSha(): string | null {
   try {
-    return execSync("git rev-parse --short HEAD", { encoding: "utf8" }).trim();
+    return normalizeSha(execSync("git rev-parse --short HEAD", { encoding: "utf8" }));
   } catch {
-    return "dev";
+    return null;
   }
+}
+
+function readFileSha(): string | null {
+  try {
+    return normalizeSha(readFileSync(SHA_FILE, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+function getBuildSha(): string {
+  return readEnvSha() ?? readGitSha() ?? readFileSha() ?? "dev";
 }
 
 export default defineConfig({
   plugins: [react()],
   define: {
-    __BUILD_SHA__: JSON.stringify(process.env.VITE_BUILD_SHA || getBuildSha()),
+    __BUILD_SHA__: JSON.stringify(getBuildSha()),
   },
   worker: {
     format: "es",
