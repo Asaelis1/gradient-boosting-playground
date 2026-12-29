@@ -51,7 +51,7 @@ function Shell() {
           Data: S. Moro, P. Cortez &amp; P. Rita, UCI Bank Marketing (45,211 rows, CC BY 4.0). Chronological year reconstructed (2008–2010); <code>duration</code> excluded by default.
         </span>
         <span className="build-sha" data-testid="build-sha">
-          Build: <code>{__BUILD_SHA__}</code>
+          Source parent: <code>{__BUILD_SHA__}</code>
         </span>
       </footer>
     </div>
