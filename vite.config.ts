@@ -34,8 +34,9 @@ function readFileSha(): string | null {
 }
 
 function getBuildSha(): string {
-  // Host builds have no git metadata. A committed build-sha.txt is the stamp
-  // the published footer can actually read; git is the local fallback.
+  // Prefer a publish-time stamp of the commit being deployed. A committed file
+  // cannot contain its own commit SHA, so the publish step writes this file
+  // after the last commit and the host build reads it.
   return readEnvSha() ?? readFileSha() ?? readGitSha() ?? "dev";
 }
 

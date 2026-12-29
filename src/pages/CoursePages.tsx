@@ -525,7 +525,7 @@ export function AuthPage({ mode }: { mode: "in" | "up" }) {
   return (
     <form className="auth-card card" onSubmit={onSubmit}>
       <h1>{mode === "up" ? "Create a student account" : "Sign in"}</h1>
-      <p>Only name, email and password are collected. Signed-out progress in this browser is merged when you sign in.</p>
+      <p>Only name, email and password are collected. The password is checked on the server and is never stored in this browser. Signed-out progress is merged into the account on sign-in.</p>
       {mode === "up" && (
         <label className="stack">Name <input value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" required /></label>
       )}

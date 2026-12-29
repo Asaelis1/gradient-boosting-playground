@@ -1,9 +1,9 @@
-import { createContext, useContext, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-  currentAccount,
-  loadProgress,
-  progressOwner,
-  saveProgress,
+  fetchSession,
+  loadLocalProgress,
+  saveLocalProgress,
+  saveRemoteProgress,
   signIn,
   signOut,
   signUp,
@@ -16,6 +16,7 @@ import {
 interface AuthValue {
   account: Account | null;
   progress: ProgressState;
+  ready: boolean;
   signUp: (name: string, email: string, password: string) => Promise<void>;
   signIn: (email: string, password: string) => Promise<void>;
   signOut: () => void;
@@ -27,38 +28,55 @@ interface AuthValue {
 const AuthContext = createContext<AuthValue | null>(null);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [account, setAccount] = useState<Account | null>(() => currentAccount());
-  const [progress, setProgress] = useState<ProgressState>(() => loadProgress(progressOwner(currentAccount())));
+  const [account, setAccount] = useState<Account | null>(null);
+  const [progress, setProgress] = useState<ProgressState>(() => loadLocalProgress());
+  const [ready, setReady] = useState(false);
   const progressRef = useRef(progress);
   const accountRef = useRef(account);
   progressRef.current = progress;
   accountRef.current = account;
 
-  const persist = (update: (prev: ProgressState) => ProgressState, owner = progressOwner(accountRef.current)) => {
+  useEffect(() => {
+    fetchSession()
+      .then((session) => {
+        if (session.account && session.progress) {
+          setAccount(session.account);
+          setProgress(session.progress);
+        }
+      })
+      .catch(() => {
+        // Signed-out reading still works if the session check fails.
+      })
+      .finally(() => setReady(true));
+  }, []);
+
+  const persist = (update: (prev: ProgressState) => ProgressState) => {
     const next = update(progressRef.current);
     progressRef.current = next;
     setProgress(next);
-    saveProgress(owner, next);
+    if (accountRef.current) void saveRemoteProgress(next);
+    else saveLocalProgress(next);
   };
 
   const value = useMemo<AuthValue>(
     () => ({
       account,
       progress,
+      ready,
       signUp: async (name, email, password) => {
-        const next = await signUp(name, email, password);
-        setAccount(next);
-        setProgress(loadProgress(next.id));
+        const next = await signUp(name, email, password, loadLocalProgress());
+        setAccount(next.account);
+        setProgress(next.progress);
       },
       signIn: async (email, password) => {
-        const next = await signIn(email, password);
-        setAccount(next);
-        setProgress(loadProgress(next.id));
+        const next = await signIn(email, password, loadLocalProgress());
+        setAccount(next.account);
+        setProgress(next.progress);
       },
       signOut: () => {
-        signOut();
+        void signOut();
         setAccount(null);
-        setProgress(loadProgress("anon"));
+        setProgress(loadLocalProgress());
       },
       markChapter: (id, checkpoint) => {
         persist((prev) => ({
@@ -76,7 +94,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         persist((prev) => ({ ...prev, presets: [preset, ...prev.presets.filter((p) => p.id !== preset.id)] }));
       },
     }),
-    [account, progress],
+    [account, progress, ready],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
