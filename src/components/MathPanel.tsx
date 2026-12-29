@@ -22,6 +22,11 @@ export function MathPanel({ math, hyper }: { math: StepMath | null; hyper: Hyper
   return (
     <div className="math-panel">
       <h3>Math Behind This Step</h3>
+      {math && (
+        <div className="math-align-badge">
+          {math.customerLabel}
+        </div>
+      )}
       <div className="math-eq">
         <div className="math-formula">
           F<sub>m</sub>(x) = F<sub>m−1</sub>(x) + <span className="sym eta">η</span> · h<sub>m</sub>(x)
@@ -39,11 +44,13 @@ export function MathPanel({ math, hyper }: { math: StepMath | null; hyper: Hyper
 
       <div className="math-eq">
         <div className="math-formula">
-          g<sub>i</sub> = p<sub>i</sub> − y<sub>i</sub>
+          g<sub>i</sub> = ∂ℓ/∂F = p<sub>i</sub> − y<sub>i</sub>
           {"    "}
-          h<sub>i</sub> = p<sub>i</sub>(1 − p<sub>i</sub>)
+          h<sub>i</sub> = ∂²ℓ/∂F² = p<sub>i</sub>(1 − p<sub>i</sub>)
         </div>
-        <p>The gradient is the current probability error; the Hessian says how confident that probability already is.</p>
+        <p>
+          The gradient is the first derivative (probability error); the Hessian is the <strong>second derivative (curvature)</strong> of log-loss with respect to log-odds — steepest (0.25) at p = 0.5 and flat near 0 or 1, scaling each Newton step by 1 / (H<sub>j</sub> + λ).
+        </p>
         {ex && (
           <div className="math-live">
             y = {ex.y}, p = {n(ex.pPrev)} → g = {n(ex.pPrev)} − {ex.y} = {n(ex.g)}, h = {n(ex.pPrev)}(1 − {n(ex.pPrev)}) ={" "}
@@ -57,9 +64,12 @@ export function MathPanel({ math, hyper }: { math: StepMath | null; hyper: Hyper
           w<sub>j</sub>* = − sign(G<sub>j</sub>) · max(|G<sub>j</sub>| − <span className="sym alpha">α</span>, 0) / (H
           <sub>j</sub> + <span className="sym lambda">λ</span>)
         </div>
-        <p>A leaf moves opposite the summed gradient, and L1 can shrink a weak leaf update to exact zero.</p>
+        <p>
+          The leaf weight moves opposite the summed gradient, damped by curvature H<sub>j</sub> + λ; L1 (α) shrinks weak leaves to exact zero.
+        </p>
         {leaf && (
           <div className="math-live">
+            {math?.alignedWithCustomer ? "Customer's leaf: " : "Example leaf: "}
             G<sub>j</sub> = {n(leaf.g)}, H<sub>j</sub> = {n(leaf.h)}, <span className="sym alpha">α</span> = {alpha},{" "}
             <span className="sym lambda">λ</span> = {lambda} → w<sub>j</sub>* = {leafSign}
             {n(soft)} / ({n(leaf.h)} + {lambda}) = {n(leaf.weight)}
@@ -78,14 +88,14 @@ export function MathPanel({ math, hyper }: { math: StepMath | null; hyper: Hyper
         <p>A split is kept only when it improves the regularized leaf scores by more than the min-split-gain hurdle γ.</p>
         {split && (
           <div className="math-live">
-            Split on {split.feature}: G<sub>L</sub>={n(split.leftG)}, H<sub>L</sub>={n(split.leftH)}, G<sub>R</sub>=
+            {math?.alignedWithCustomer ? "First split on customer's path" : "Split"} ({split.feature}): G<sub>L</sub>={n(split.leftG)}, H<sub>L</sub>={n(split.leftH)}, G<sub>R</sub>=
             {n(split.rightG)}, H<sub>R</sub>={n(split.rightH)}, G<sub>P</sub>={n(split.parentG)}, H<sub>P</sub>=
             {n(split.parentH)} → raw gain {n(split.rawGain)} − <span className="sym gamma">γ</span> {gamma} ={" "}
             {sign(split.gainAfterGamma)}
             {n(Math.abs(split.gainAfterGamma))}
           </div>
         )}
-        {!split && <div className="math-live">Grow a tree to plug this round’s split numbers into the gain formula.</div>}
+        {!split && <div className="math-live">Root-only tree or no split on this round.</div>}
       </div>
     </div>
   );

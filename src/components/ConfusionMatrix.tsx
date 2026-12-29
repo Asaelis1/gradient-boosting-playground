@@ -1,13 +1,17 @@
-import { thresholdMetrics, type ThresholdMetrics } from "../ml/metrics";
+import { evaluatePolicy, policyEquals, policyLabel, type PolicyEvaluation } from "../ml/metrics";
+import type { DecisionPolicy, PolicySource } from "../types";
 
 interface Props {
   yTest: number[];
   testProb: number[];
-  threshold: number;
+  policy: DecisionPolicy;
+  policySource: PolicySource;
+  devOofPolicy: DecisionPolicy | null;
+  hindsightPolicy: DecisionPolicy | null;
   callCost: number;
   depositValue: number;
   trees: number;
-  onSelectThreshold: (p: number) => void;
+  onSelectPolicy: (p: DecisionPolicy, source: PolicySource) => void;
 }
 
 function euro(n: number, digits = 0): string {
@@ -22,37 +26,71 @@ function pct(part: number, total: number): string {
 export function ConfusionMatrix({
   yTest,
   testProb,
-  threshold,
+  policy,
+  policySource,
+  devOofPolicy,
+  hindsightPolicy,
   callCost,
   depositValue,
   trees,
-  onSelectThreshold,
+  onSelectPolicy,
 }: Props) {
   const n = yTest.length;
-  const live = thresholdMetrics(yTest, testProb, threshold, callCost, depositValue);
-  const breakEven = depositValue > 0 ? Math.min(0.99, Math.max(0.001, callCost / depositValue)) : 0.5;
-  const breakEvenRounded = Number(breakEven.toFixed(3));
+  const live = evaluatePolicy(yTest, testProb, policy, callCost, depositValue);
 
-  const rows: { key: string; label: string; p: number; m: ThresholdMetrics }[] = [
+  const breakEvenRaw = depositValue > 0 ? callCost / depositValue : 1;
+  const breakEvenPolicy: DecisionPolicy =
+    breakEvenRaw > 1
+      ? { kind: "call-none" }
+      : breakEvenRaw <= 0
+        ? { kind: "call-all" }
+        : { kind: "threshold", value: breakEvenRaw };
+
+  const rows: { key: string; label: string; p: DecisionPolicy; source: PolicySource; m: PolicyEvaluation }[] = [
     {
       key: "breakeven",
-      label: `Break-even (p = ${breakEven.toFixed(3)})`,
-      p: breakEvenRounded,
-      m: thresholdMetrics(yTest, testProb, breakEvenRounded, callCost, depositValue),
-    },
-    {
-      key: "current",
-      label: `Current slider (p = ${threshold.toFixed(3)})`,
-      p: threshold,
-      m: live,
-    },
-    {
-      key: "default",
-      label: "Default (p = 0.50)",
-      p: 0.5,
-      m: thresholdMetrics(yTest, testProb, 0.5, callCost, depositValue),
+      label: `Break-even C/V (${policyLabel(breakEvenPolicy)})`,
+      p: breakEvenPolicy,
+      source: "break-even",
+      m: evaluatePolicy(yTest, testProb, breakEvenPolicy, callCost, depositValue),
     },
   ];
+
+  if (devOofPolicy) {
+    rows.push({
+      key: "devoof",
+      label: `Dev OOF frozen (${policyLabel(devOofPolicy)})`,
+      p: devOofPolicy,
+      source: "dev-oof",
+      m: evaluatePolicy(yTest, testProb, devOofPolicy, callCost, depositValue),
+    });
+  }
+
+  rows.push({
+    key: "current",
+    label: `Active policy [${policySource}] (${policyLabel(policy)})`,
+    p: policy,
+    source: policySource,
+    m: live,
+  });
+
+  rows.push({
+    key: "default",
+    label: "Default (p ≥ 0.500)",
+    p: { kind: "threshold", value: 0.5 },
+    source: "manual",
+    m: evaluatePolicy(yTest, testProb, { kind: "threshold", value: 0.5 }, callCost, depositValue),
+  });
+
+  if (hindsightPolicy) {
+    rows.push({
+      key: "hindsight",
+      label: `Hindsight best (test labels — ${policyLabel(hindsightPolicy)})`,
+      p: hindsightPolicy,
+      source: "hindsight-test",
+      m: evaluatePolicy(yTest, testProb, hindsightPolicy, callCost, depositValue),
+    });
+  }
 
   const tpNet = depositValue - callCost;
 
@@ -74,96 +112,74 @@ export function ConfusionMatrix({
 
   return (
     <div className="cm-wrap">
-      <div className="cm-grid" role="table" aria-label={`Confusion matrix at threshold ${threshold.toFixed(3)}`}>
+      <div className="cm-grid" role="table" aria-label={`Confusion matrix for policy ${policyLabel(policy)}`}>
         <div className="cm-corner" />
         <div className="cm-colhead">
-          Predicted: Call <small>p̂ ≥ {threshold.toFixed(3)}</small>
+          Predicted: Call <small>{policyLabel(policy)}</small>
         </div>
         <div className="cm-colhead">
-          Predicted: Skip <small>p̂ &lt; {threshold.toFixed(3)}</small>
+          Predicted: Skip <small>{policy.kind === "threshold" ? `p̂ < ${policy.value.toFixed(3)}` : policy.kind === "call-all" ? "none" : "all"}</small>
         </div>
 
         <div className="cm-rowhead">
-          Actual: Subscribed <small>y = 1</small>
+          Actual: Subscribed <small>y = 1 ({(live.tp + live.fn).toLocaleString()})</small>
         </div>
-        {cell("tp", "TP", live.tp, `${euro(tpNet)} net per customer`, `total ${euro(tpNet * live.tp)}`)}
-        {cell("fn", "FN", live.fn, "€0", "missed opportunity")}
+        {cell("tp", "TP", live.tp, euro(live.tp * tpNet), `+€${tpNet} net each`)}
+        {cell("fn", "FN", live.fn, "€0", "missed subscriber")}
 
         <div className="cm-rowhead">
-          Actual: Not subscribed <small>y = 0</small>
+          Actual: No <small>y = 0 ({(live.fp + live.tn).toLocaleString()})</small>
         </div>
-        {cell("fp", "FP", live.fp, `${euro(-callCost)} per customer`, `total ${euro(-callCost * live.fp)}`)}
-        {cell("tn", "TN", live.tn, "€0", "saved (no call)")}
+        {cell("fp", "FP", live.fp, euro(-live.fp * callCost), `−€${callCost} wasted call`)}
+        {cell("tn", "TN", live.tn, "€0", "saved call")}
       </div>
 
       <div className="cm-summary">
         <span>
-          Precision <strong>{live.precision.toFixed(3)}</strong>
+          <strong>{live.called.toLocaleString()}</strong> called ({pct(live.called, n)})
         </span>
         <span>
-          Recall <strong>{live.recall.toFixed(3)}</strong>
+          Precision <strong>{(live.precision * 100).toFixed(1)}%</strong>
         </span>
         <span>
-          FPR <strong>{live.fpr.toFixed(3)}</strong>
+          Recall <strong>{(live.recall * 100).toFixed(1)}%</strong>
         </span>
-        <span>
-          Specificity <strong>{live.specificity.toFixed(3)}</strong>
-        </span>
-        <span>
-          Accuracy <strong>{live.accuracy.toFixed(3)}</strong>
-        </span>
-        <span>
+        <span className={live.profit >= 0 ? "cm-pos" : "cm-neg"}>
           Net profit <strong>{euro(live.profit)}</strong>
         </span>
+        <span className="cm-trees">at {trees} trees</span>
       </div>
 
-      <h4 className="cm-compare-title">
-        Compare Thresholds (p) <small>· {trees} trees · click a row to move the slider</small>
-      </h4>
-      <div className="cm-table-scroll">
+      <div className="cm-table-wrap">
         <table className="cm-table">
           <thead>
             <tr>
-              <th>Rule</th>
-              <th>p</th>
+              <th>Policy</th>
+              <th>Called</th>
               <th>TP</th>
               <th>FP</th>
-              <th>FN</th>
-              <th>TN</th>
               <th>Precision</th>
               <th>Recall</th>
-              <th>FPR</th>
-              <th>Net Profit (€)</th>
+              <th>Profit</th>
             </tr>
           </thead>
           <tbody>
-            {rows.map((row) => {
-              const active = Math.abs(row.p - threshold) < 0.0005;
+            {rows.map((r) => {
+              const active = policyEquals(r.p, policy) && r.key === "current";
               return (
                 <tr
-                  key={row.key}
-                  className={`${row.key === "current" ? "cm-current" : ""} ${active ? "cm-active" : ""}`}
-                  tabIndex={0}
-                  role="button"
-                  title={`Set threshold to ${row.p.toFixed(3)}`}
-                  onClick={() => onSelectThreshold(row.p)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      onSelectThreshold(row.p);
-                    }
-                  }}
+                  key={r.key}
+                  className={active ? "active" : ""}
+                  onClick={() => onSelectPolicy(r.p, r.source)}
+                  title="Click to apply this exact policy"
                 >
-                  <td>{row.label}</td>
-                  <td>{row.p.toFixed(3)}</td>
-                  <td>{row.m.tp.toLocaleString()}</td>
-                  <td>{row.m.fp.toLocaleString()}</td>
-                  <td>{row.m.fn.toLocaleString()}</td>
-                  <td>{row.m.tn.toLocaleString()}</td>
-                  <td>{row.m.precision.toFixed(3)}</td>
-                  <td>{row.m.recall.toFixed(3)}</td>
-                  <td>{row.m.fpr.toFixed(3)}</td>
-                  <td>{euro(row.m.profit)}</td>
+                  <td>{r.label}</td>
+                  <td>{r.m.called.toLocaleString()}</td>
+                  <td>{r.m.tp.toLocaleString()}</td>
+                  <td>{r.m.fp.toLocaleString()}</td>
+                  <td>{(r.m.precision * 100).toFixed(1)}%</td>
+                  <td>{(r.m.recall * 100).toFixed(1)}%</td>
+                  <td className={r.m.profit >= 0 ? "cm-pos" : "cm-neg"}>{euro(r.m.profit)}</td>
                 </tr>
               );
             })}

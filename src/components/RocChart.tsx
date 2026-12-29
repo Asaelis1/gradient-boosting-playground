@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
-import type { RocPoint } from "../types";
+import { policyLabel } from "../ml/metrics";
+import type { DecisionPolicy, RocPoint } from "../types";
 
 interface Props {
   train: RocPoint[];
@@ -7,11 +8,11 @@ interface Props {
   trainAuc: number | null;
   testAuc: number | null;
   operating: { fpr: number; tpr: number } | null;
-  threshold: number;
+  policy: DecisionPolicy;
   height?: number;
 }
 
-export function RocChart({ train, test, trainAuc, testAuc, operating, threshold, height = 240 }: Props) {
+export function RocChart({ train, test, trainAuc, testAuc, operating, policy, height = 240 }: Props) {
   const ref = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
@@ -104,7 +105,7 @@ export function RocChart({ train, test, trainAuc, testAuc, operating, threshold,
       <div className="legend-inline">
         <span className="swatch blue" /> train ROC · AUC {trainAuc === null ? "N/A (1 class)" : trainAuc.toFixed(3)}
         <span className="swatch orange" /> test ROC · AUC {testAuc === null ? "N/A (1 class)" : testAuc.toFixed(3)}
-        <span className="swatch ink" /> operating point at {threshold.toFixed(3)}
+        <span className="swatch ink" /> operating point at {policyLabel(policy, 3)}
         {operating ? ` · FPR ${operating.fpr.toFixed(3)}, TPR ${operating.tpr.toFixed(3)}` : ""}
       </div>
     </div>

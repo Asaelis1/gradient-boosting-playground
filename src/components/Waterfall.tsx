@@ -1,3 +1,4 @@
+import { policyLabel } from "../ml/metrics";
 import type { CustomerMath } from "../types";
 
 function fmt(n: number, d = 3): string {
@@ -51,8 +52,8 @@ export function Waterfall({ math }: { math: CustomerMath | null }) {
           <strong>{math.probability.toFixed(3)}</strong>
         </div>
         <div>
-          <span>Threshold</span>
-          <strong>{math.threshold.toFixed(3)}</strong>
+          <span>Policy</span>
+          <strong>{policyLabel(math.policy)}</strong>
         </div>
         <div>
           <span>Decision</span>
