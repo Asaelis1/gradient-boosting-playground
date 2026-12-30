@@ -677,6 +677,8 @@ code { font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: 0.92em;
 .region-grid span { width: 12px; height: 12px; display: block; }
 .digit-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; }
 .digit-row svg { background: #fff; border: 1px solid var(--line); image-rendering: pixelated; }
+.lab-panel .data-table { display: block; overflow-x: auto; font-size: 12px; }
+.lab-panel { min-width: 0; }
 .glossary dt { font-weight: 650; margin-top: 12px; }
 @media (max-width: 1180px) {
   .hero, .course-layout, .lab-body, .lab-grid, .chapter-cards { grid-template-columns: 1fr; }

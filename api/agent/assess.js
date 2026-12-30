@@ -211,6 +211,7 @@ async function liveToolCall(sentence) {
         { role: "system", content: "Fill the assess_credit_risk tool from the officer sentence. Do not invent a probability or a threshold. If a six-month value is missing, choose a plausible number and the tool result will show the filled arguments." },
         { role: "user", content: sentence.slice(0, 2000) },
       ],
+      tool_choice: { type: "function", function: { name: "assess_credit_risk" } },
       tools: [{
         type: "function",
         function: {

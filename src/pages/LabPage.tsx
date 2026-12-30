@@ -31,7 +31,8 @@ const TABS: { id: LabTab; label: string; chapter: string; href: string }[] = [
 export function LabPage() {
   const [params] = useSearchParams();
   const dataset = params.get("dataset");
-  if (dataset === "credit" || dataset === "digits") return <Unit2Lab />;
+  const model = params.get("model");
+  if (dataset === "credit" || dataset === "digits" || (dataset === "bank" && model && model !== "gbdt")) return <Unit2Lab />;
   return <BankLabPage />;
 }
 
@@ -105,7 +106,7 @@ function BankLabPage() {
       <div className="lab-status">
         <label className="stack">Dataset
           <select value="bank" onChange={(e) => {
-            if (e.target.value !== "bank") window.location.assign(`/lab?dataset=${e.target.value}&tab=train`);
+            if (e.target.value !== "bank") window.location.assign(`/lab?dataset=${e.target.value}&model=rf&tab=train`);
           }}>
             <option value="bank">Bank Marketing</option>
             <option value="credit">Credit default</option>

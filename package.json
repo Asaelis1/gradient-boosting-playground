@@ -8,7 +8,8 @@
     "build": "tsc --noEmit && vite build && node scripts/migrate.mjs",
     "preview": "node --import tsx server/app-server.ts",
     "start": "node --import tsx server/app-server.ts",
-    "prepare-data": "python3 scripts/prepare_sample.py"
+    "prepare-data": "python3 scripts/prepare_sample.py",
+    "smoke": "tsx scripts/smoke_gbdt.ts && tsx scripts/smoke_unit2.ts"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.3.14",

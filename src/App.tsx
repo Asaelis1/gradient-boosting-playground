@@ -3,7 +3,7 @@ import { AuthProvider, useAuth } from "./auth/AuthContext";
 import { LabProvider } from "./lab/LabProvider";
 import { AuthPage, ChapterPage, ChapterSixPage, ExercisesPage, GlossaryPage, HomePage, ReproducibilityPage } from "./pages/CoursePages";
 import { LabPage } from "./pages/LabPage";
-import { Unit2ChapterPage, Unit2ExercisesPage, Unit2Home, Unit2ReproPage } from "./pages/Unit2Pages";
+import { Unit2ChapterPage, Unit2CreditsPage, Unit2ExercisesPage, Unit2Home, Unit2ReproPage } from "./pages/Unit2Pages";
 import { CHAPTERS } from "./content/course";
 import { UNIT2_ORDER } from "./content/unit2";
 
@@ -23,6 +23,7 @@ function Shell() {
           <Link to={onUnit2 ? "/ensembles/exercises" : "/exercises"}>Exercises</Link>
           <Link to="/glossary">Glossary</Link>
           <Link to={onUnit2 ? "/ensembles/reproducibility" : "/reproducibility"}>Reproducibility</Link>
+          {onUnit2 && <Link to="/ensembles/credits">Data & credits</Link>}
         </nav>
         <div className="site-account">
           <span>Unit 1 · {done} / 9</span>
@@ -52,6 +53,7 @@ function Shell() {
         <Route path="/ensembles/learn/:slug" element={<Unit2ChapterPage />} />
         <Route path="/ensembles/exercises" element={<Unit2ExercisesPage />} />
         <Route path="/ensembles/reproducibility" element={<Unit2ReproPage />} />
+        <Route path="/ensembles/credits" element={<Unit2CreditsPage />} />
         <Route path="/sign-in" element={<AuthPage mode="in" />} />
         <Route path="/sign-up" element={<AuthPage mode="up" />} />
         <Route path="*" element={<Navigate to="/" replace />} />

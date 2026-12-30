@@ -1,0 +1,16 @@
+{
+  "label": "Pyodide 0.27.5 XGBoost check against the notebook refit test AUC",
+  "pyodideLoadMs": 1597,
+  "packageLoadMs": 6353,
+  "fitAndScoreMs": 4955,
+  "notebookTestAuc": 0.781,
+  "tolerance": 0.015,
+  "gap": 0.002427404917219489,
+  "agrees": true,
+  "xgboost": "2.1.2",
+  "bestRound": 108,
+  "stoppedAfter": 158,
+  "validationAuc": 0.7822208013205391,
+  "testAuc": 0.7785725950827805,
+  "fitSeconds": 0.8930003643035889
+}

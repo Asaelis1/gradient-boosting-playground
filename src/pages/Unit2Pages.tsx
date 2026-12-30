@@ -284,6 +284,7 @@ function BoostWidget() {
       </label>
       <p>{rate === "0.05" ? "Notebook stop: best validation round 187." : `Learning rate ${rate} is the notebook exercise. The saved notebook does not print that stop point, so this page does not invent one.`}</p>
       <p>CatBoost, precomputed: iterations 2000, learning_rate 0.03, depth 6, eval_metric AUC, early_stopping_rounds 100, use_best_model true, cat_features SEX, EDUCATION, MARRIAGE. Best iteration 490, test AUC 0.782. Ordered target statistics and oblivious trees are the CatBoost ideas. <Link to="/learn/05">Unit 1 gradient boosting</Link> fits the same residual idea on Bank Marketing.</p>
+      <p>Pyodide 0.27.5 loaded XGBoost 2.1.2. Runtime load was 1.6 s and package load was 6.4 s. On the notebook split the refit test AUC was 0.779, within 0.015 of the notebook 0.781. Early stopping chose round 108 in that run, not the notebook’s 187, so the notebook curve stays the reference and the lab can also run a live Pyodide sample.</p>
     </div>
   );
 }
@@ -394,7 +395,7 @@ function KnnWidget() {
         yMax={1}
         height={180}
       />
-      <p>{row ? `Notebook k=${k}: train ${row[1].toFixed(3)}, test ${row[2].toFixed(3)}.` : "Notebook k=15 scaled test AUC 0.738; unscaled 0.648."} Notebook best test k=201, labelled notebook, chosen on test. Decision regions use k = 1, 21 and 201 on AGE and LIMIT_BAL.</p>
+      <p>{row ? `Notebook k=${k}: train ${row[1].toFixed(3)}, test ${row[2].toFixed(3)}.` : "Notebook k=15 scaled test AUC 0.738; unscaled 0.648."} Notebook best test k=201, labelled notebook, chosen on test. A development choice uses 5-fold cross-validation on the training half and is not read off this test curve. Decision regions use k = 1, 21 and 201 on AGE and LIMIT_BAL.</p>
       <p>Prediction cost for 9,000 test customers: logistic 0.001 s, forest 0.073 s, XGBoost 0.011 s, KNN k=201 0.516 s.</p>
       <button className="btn" onClick={() => {
         setLive("Running live KNN on a 1,200-row sample…");
@@ -685,6 +686,23 @@ export function Unit2ExercisesPage() {
       {UNIT2_EXERCISES.map((ex) => (
         <Checkpoint key={ex.id} id={ex.id} prompt={ex.prompt} choices={ex.choices} answer={ex.answer} explain={ex.explain} onDone={() => undefined} />
       ))}
+    </article>
+  );
+}
+
+export function Unit2CreditsPage() {
+  return (
+    <article className="reading solo">
+      <h1>Data & credits</h1>
+      <h2>Credit default</h2>
+      <p>UCI Machine Learning Repository, Default of Credit Card Clients, donated by I-Cheng Yeh. 30,000 rows, 23 features. The UCI page states the dataset is licensed under Creative Commons Attribution 4.0 International (CC BY 4.0). Checked 30 December 2026 at <a href="https://archive.ics.uci.edu/dataset/350/default+of+credit+card+clients">archive.ics.uci.edu/dataset/350</a>.</p>
+      <p>Citation: Yeh, I. (2009). Default of Credit Card Clients [Dataset]. UCI Machine Learning Repository. https://doi.org/10.24432/C55S3H.</p>
+      <h2>MNIST</h2>
+      <p>The site ships a 12,000-image subset of MNIST, split 10,000 train and 2,000 test. Keras dataset documentation states: “MNIST dataset is made available under the terms of the Creative Commons Attribution-Share Alike 3.0 license.” Checked 30 December 2026 at <a href="https://keras.io/api/datasets/mnist/">keras.io/api/datasets/mnist</a>. The images themselves come from the MNIST files of LeCun, Cortes and Burges.</p>
+      <h2>8×8 digits fallback</h2>
+      <p>The notebook falls back to scikit-learn <code>load_digits</code> when the MNIST file is missing. This site does not ship that fallback. The UCI Optical Recognition of Handwritten Digits page, the source named by scikit-learn, states a CC BY 4.0 licence. Checked 30 December 2026 at <a href="https://archive.ics.uci.edu/dataset/80/optical+recognition+of+handwritten+digits">archive.ics.uci.edu/dataset/80</a>.</p>
+      <h2>Bank Marketing</h2>
+      <p>Unit 1 uses UCI Bank Marketing, 45,211 rows, CC BY 4.0.</p>
     </article>
   );
 }
