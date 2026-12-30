@@ -127,6 +127,7 @@ export function HomePage() {
           <div className="hero-actions">
             <Link className="btn play" to={next.path}>Continue: {next.title} →</Link>
             <Link className="btn" to="/lab">Open the lab</Link>
+            <Link className="btn" to="/ensembles">Unit 2 · Ensembles</Link>
           </div>
           <p className="fine">{account ? `Signed in as ${account.name}` : "Reading works signed out. Progress stays in this browser until you sign in."} · {done} / 9 chapters marked done</p>
         </div>

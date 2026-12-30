@@ -673,6 +673,10 @@ code { font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: 0.92em;
 .chart-svg { width: 100%; height: auto; }
 .tree-scroll { overflow-x: auto; }
 .auth-card { max-width: 420px; margin: 32px auto; }
+.region-grid { display: grid; grid-template-columns: repeat(16, 12px); gap: 1px; margin: 8px 0; }
+.region-grid span { width: 12px; height: 12px; display: block; }
+.digit-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; }
+.digit-row svg { background: #fff; border: 1px solid var(--line); image-rendering: pixelated; }
 .glossary dt { font-weight: 650; margin-top: 12px; }
 @media (max-width: 1180px) {
   .hero, .course-layout, .lab-body, .lab-grid, .chapter-cards { grid-template-columns: 1fr; }
