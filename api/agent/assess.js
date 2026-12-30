@@ -1,9 +1,11 @@
 import { readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 
+const LIVE_MODEL = false;
 const hits = new Map();
 const WINDOW_MS = 60_000;
 const LIMIT = 20;
+const MAX_BUCKETS = 500;
 
 const PAYS = {
   credit_limit: 200000, sex: "female", education: "university", marriage: "single", age: 34,
@@ -26,12 +28,24 @@ function json(data, status = 200) {
 }
 
 function clientKey(request) {
-  return request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "local";
+  const real = request.headers.get("x-real-ip")?.trim();
+  if (real) return real;
+  const forwarded = request.headers.get("x-forwarded-for");
+  if (forwarded) {
+    const parts = forwarded.split(",").map((part) => part.trim()).filter(Boolean);
+    if (parts.length) return parts[parts.length - 1];
+  }
+  return "local";
 }
 
 function limited(request) {
   const key = clientKey(request);
   const now = Date.now();
+  if (hits.size > MAX_BUCKETS) {
+    for (const [bucket, times] of hits) {
+      if (!times.some((t) => now - t < WINDOW_MS)) hits.delete(bucket);
+    }
+  }
   const recent = (hits.get(key) ?? []).filter((t) => now - t < WINDOW_MS);
   if (recent.length >= LIMIT) return true;
   recent.push(now);
@@ -188,67 +202,17 @@ function scoreApplication(app) {
   return decide(probability, model.label, "Site stacking rerun");
 }
 
-async function liveToolCall(sentence) {
-  const key = process.env.OPENAI_API_KEY?.trim();
-  if (!key) {
-    const behind = /late|behind|minimum|2-10k|150-180/i.test(sentence);
-    const application = behind ? BEHIND : PAYS;
-    return {
-      mode: "scripted",
-      note: "Scripted demo. OPENAI_API_KEY is not set, so no language model was called. The filled values are the notebook examples, not facts extracted from the sentence.",
-      tool: "assess_credit_risk",
-      arguments: application,
-      result: scoreApplication(application),
-    };
-  }
-  const response = await fetch("https://api.openai.com/v1/chat/completions", {
-    method: "POST",
-    headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
-    body: JSON.stringify({
-      model: process.env.OPENAI_MODEL || "gpt-4o-mini",
-      temperature: 0,
-      messages: [
-        { role: "system", content: "Fill the assess_credit_risk tool from the officer sentence. Do not invent a probability or a threshold. If a six-month value is missing, choose a plausible number and the tool result will show the filled arguments." },
-        { role: "user", content: sentence.slice(0, 2000) },
-      ],
-      tool_choice: { type: "function", function: { name: "assess_credit_risk" } },
-      tools: [{
-        type: "function",
-        function: {
-          name: "assess_credit_risk",
-          description: "Score one credit-card application. The tool applies the frozen threshold.",
-          parameters: {
-            type: "object",
-            additionalProperties: false,
-            required: ["credit_limit", "sex", "education", "marriage", "age", "months_late", "bill_amounts", "paid_amounts"],
-            properties: {
-              credit_limit: { type: "number" },
-              sex: { type: "string", enum: ["male", "female"] },
-              education: { type: "string", enum: ["graduate school", "university", "high school", "other"] },
-              marriage: { type: "string", enum: ["married", "single", "other"] },
-              age: { type: "integer" },
-              months_late: { type: "array", items: { type: "integer" } },
-              bill_amounts: { type: "array", items: { type: "number" } },
-              paid_amounts: { type: "array", items: { type: "number" } },
-            },
-          },
-        },
-      }],
-    }),
-  });
-  if (!response.ok) return { mode: "live", error: `Language model request failed (${response.status})` };
-  const body = await response.json();
-  const call = body.choices?.[0]?.message?.tool_calls?.[0];
-  if (!call) return { mode: "live", error: "The language model did not call the tool" };
-  let args;
-  try {
-    args = JSON.parse(call.function.arguments);
-  } catch {
-    return { mode: "live", error: "The tool arguments were not valid JSON" };
-  }
-  const checked = validate(args);
-  if (checked.errors) return { mode: "live", tool: "assess_credit_risk", arguments: args, errors: checked.errors };
-  return { mode: "live", tool: "assess_credit_risk", arguments: checked.value, result: scoreApplication(checked.value) };
+function scriptedToolCall(sentence) {
+  const behind = /late|behind|minimum|2-10k|150-180/i.test(sentence);
+  const application = behind ? BEHIND : PAYS;
+  return {
+    mode: "scripted",
+    liveModel: LIVE_MODEL,
+    note: "Scripted demo. The server does not call a language model. The filled values are the notebook examples, not facts extracted from the sentence.",
+    tool: "assess_credit_risk",
+    arguments: application,
+    result: scoreApplication(application),
+  };
 }
 
 export async function POST(request) {
@@ -262,7 +226,7 @@ export async function POST(request) {
   if (body?.live) {
     const sentence = typeof body.sentence === "string" ? body.sentence : "";
     if (!sentence.trim()) return json({ error: "sentence is required" }, 400);
-    return json(await liveToolCall(sentence));
+    return json(scriptedToolCall(sentence));
   }
   const checked = validate(body?.application ?? body);
   if (checked.errors) return json({ error: "ValidationError", errors: checked.errors }, 400);
@@ -272,5 +236,5 @@ export async function POST(request) {
 }
 
 export async function GET() {
-  return json({ ok: true, liveModel: Boolean(process.env.OPENAI_API_KEY?.trim()) });
+  return json({ ok: true, liveModel: LIVE_MODEL, mode: "scripted" });
 }

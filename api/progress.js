@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import pg from "pg";
+import { PROGRESS_MAX_BYTES, bucketKey, capProgress, clientAddress, takeLimit, tooMany } from "./rate-limit.js";
 
 function json(data, status = 200) {
   return new Response(JSON.stringify(data), {
@@ -62,12 +63,22 @@ export async function PUT(request) {
     if (!sameOrigin(request)) return json({ error: "Forbidden" }, 403);
     const url = process.env.DATABASE_URL?.trim() ?? "";
     if (!url) return json({ error: "DATABASE_URL is not set" }, 500);
-    const body = await request.json().catch(() => ({}));
-    const progress = body.progress && typeof body.progress === "object" ? body.progress : { chapters: {}, exercises: {}, presets: [] };
+    const raw = await request.text();
+    if (raw.length > PROGRESS_MAX_BYTES) return json({ error: "Progress save is too large." }, 413);
+    let body = {};
+    try {
+      body = JSON.parse(raw || "{}");
+    } catch {
+      return json({ error: "Progress save must be JSON." }, 400);
+    }
+    const progress = capProgress(body.progress);
     const pool = new pg.Pool({ connectionString: url, max: 1 });
     try {
       const id = await studentId(pool, request);
       if (!id) return json({ error: "Sign in required" }, 401);
+      const ipOk = await takeLimit(pool, bucketKey("progress-ip", clientAddress(request)), 80, 60 * 1000);
+      const accountOk = await takeLimit(pool, bucketKey("progress-account", id), 40, 60 * 1000);
+      if (!ipOk || !accountOk) return tooMany();
       await pool.query(
         `insert into student_progress (student_id, payload, updated_at) values ($1, $2::jsonb, now())
          on conflict (student_id) do update set payload = excluded.payload, updated_at = now()`,

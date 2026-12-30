@@ -1,6 +1,7 @@
 import { createHash, randomBytes, scrypt as scryptCb, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
 import { sql } from "./db";
+import { PRESET_CAP, PROGRESS_MAX_BYTES, bucketKey, clientAddress, takeLimit } from "./rateLimit";
 
 const scrypt = promisify(scryptCb);
 const SESSION_COOKIE = "gbp_session";
@@ -75,7 +76,7 @@ function normalizeProgress(input: unknown): ProgressState {
   return {
     chapters: value.chapters && typeof value.chapters === "object" ? value.chapters : {},
     exercises: value.exercises && typeof value.exercises === "object" ? value.exercises : {},
-    presets: Array.isArray(value.presets) ? value.presets.slice(0, 40) : [],
+    presets: Array.isArray(value.presets) ? value.presets.slice(0, PRESET_CAP) : [],
   };
 }
 
@@ -93,7 +94,7 @@ export function mergeProgress(base: ProgressState, incoming: ProgressState): Pro
   return {
     chapters,
     exercises,
-    presets: [...base.presets, ...incoming.presets.filter((p) => !seen.has(p.id))],
+    presets: [...base.presets, ...incoming.presets.filter((p) => !seen.has(p.id))].slice(0, PRESET_CAP),
   };
 }
 
@@ -152,6 +153,9 @@ export async function handleSignup(request: Request): Promise<Response> {
 
 async function signup(request: Request): Promise<Response> {
   if (!sameOrigin(request)) return json({ error: "Forbidden" }, 403);
+  if (!(await takeLimit(bucketKey("signup-ip", clientAddress(request)), 5, 60 * 60 * 1000))) {
+    return json({ error: "Too many requests. Wait a minute and try again." }, 429);
+  }
   const body = await readBody(request);
   const name = String(body.name ?? "").trim();
   const email = String(body.email ?? "").trim().toLowerCase();
@@ -184,6 +188,9 @@ async function signin(request: Request): Promise<Response> {
   if (!sameOrigin(request)) return json({ error: "Forbidden" }, 403);
   const body = await readBody(request);
   const email = String(body.email ?? "").trim().toLowerCase();
+  const ipOk = await takeLimit(bucketKey("signin-ip", clientAddress(request)), 10, 15 * 60 * 1000);
+  const emailOk = await takeLimit(bucketKey("signin-email", email || "missing"), 8, 15 * 60 * 1000);
+  if (!ipOk || !emailOk) return json({ error: "Too many requests. Wait a minute and try again." }, 429);
   const password = String(body.password ?? "");
   const rows = await sql<{ id: string; name: string; email: string; password_hash: string }>(
     "select id, name, email, password_hash from students where email = $1",
@@ -230,6 +237,11 @@ export async function handleProgressPut(request: Request): Promise<Response> {
   if (!sameOrigin(request)) return json({ error: "Forbidden" }, 403);
   const account = await accountFromRequest(request);
   if (!account) return json({ error: "Sign in required" }, 401);
+  const raw = await request.clone().text();
+  if (raw.length > PROGRESS_MAX_BYTES) return json({ error: "Progress save is too large." }, 413);
+  const ipOk = await takeLimit(bucketKey("progress-ip", clientAddress(request)), 80, 60 * 1000);
+  const accountOk = await takeLimit(bucketKey("progress-account", account.id), 40, 60 * 1000);
+  if (!ipOk || !accountOk) return json({ error: "Too many requests. Wait a minute and try again." }, 429);
   const body = await readBody(request);
   const progress = normalizeProgress(body.progress);
   await writeProgress(account.id, progress);

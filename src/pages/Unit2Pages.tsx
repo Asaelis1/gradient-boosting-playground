@@ -581,8 +581,9 @@ function AgentWidget() {
       <label className="stack">Officer sentence
         <input value={sentence} onChange={(e) => setSentence(e.target.value)} />
       </label>
-      <button className="btn" onClick={() => void run(form, true)}>Ask the agent</button>
-      <pre className="pre-examples">{result || "The tool returns probability, decision, threshold 0.10 and model name. The language model does not choose the cut-off."}</pre>
+      <button className="btn" onClick={() => void run(form, true)}>Run the scripted demo</button>
+      <p className="fine">Scripted demo. The server does not call a language model. The tool scores the application and applies the frozen threshold 0.10.</p>
+      <pre className="pre-examples">{result || "The tool returns probability, decision, threshold 0.10 and model name."}</pre>
     </div>
   );
 }

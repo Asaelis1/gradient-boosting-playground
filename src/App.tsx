@@ -8,7 +8,7 @@ import { CHAPTERS } from "./content/course";
 import { UNIT2_ORDER } from "./content/unit2";
 
 function Shell() {
-  const { account, progress, signOut } = useAuth();
+  const { account, progress, signOut, saveNotice } = useAuth();
   const done = CHAPTERS.filter((c) => progress.chapters[c.id]?.done).length;
   const unit2Done = UNIT2_ORDER.filter((id) => progress.chapters[id]?.done).length;
   const onUnit2 = useLocation().pathname.startsWith("/ensembles");
@@ -28,6 +28,7 @@ function Shell() {
         <div className="site-account">
           <span>Unit 1 · {done} / 9</span>
           <span>Unit 2 · {unit2Done} / 12</span>
+          {saveNotice && <span className="boot-error">{saveNotice}</span>}
           {account ? (
             <>
               <span>{account.name}</span>

@@ -1,6 +1,7 @@
 import { createHash, randomBytes, scrypt as scryptCb, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
 import pg from "pg";
+import { bucketKey, clientAddress, takeLimit, tooMany } from "../rate-limit.js";
 
 const scrypt = promisify(scryptCb);
 
@@ -55,7 +56,7 @@ function mergeProgress(base, incoming) {
   return {
     chapters,
     exercises: { ...incoming.exercises, ...base.exercises },
-    presets: [...base.presets, ...incoming.presets.filter((preset) => !seen.has(preset.id))],
+    presets: [...base.presets, ...incoming.presets.filter((preset) => !seen.has(preset.id))].slice(0, 40),
   };
 }
 
@@ -69,6 +70,9 @@ export async function POST(request) {
     const password = String(body.password ?? "");
     const pool = new pg.Pool({ connectionString: url, max: 1 });
     try {
+      const ipOk = await takeLimit(pool, bucketKey("signin-ip", clientAddress(request)), 10, 15 * 60 * 1000);
+      const emailOk = await takeLimit(pool, bucketKey("signin-email", email || "missing"), 8, 15 * 60 * 1000);
+      if (!ipOk || !emailOk) return tooMany();
       const found = await pool.query("select id, name, email, password_hash from students where email = $1", [email]);
       const student = found.rows[0];
       if (!student || !(await verifyPassword(password, student.password_hash))) {

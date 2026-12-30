@@ -204,10 +204,10 @@ export const UNIT2_CHAPTERS: Record<Unit2Slug, Unit2Chapter> = {
     concept: [
       "The tool assess_credit_risk uses the capstone stacking model and the frozen threshold 0.10 from the money chapter.",
       "The pays-on-time example scores p = 0.087 and approves. The behind-on-payments example scores p = 0.682 and refuses.",
-      "The form is stricter than the notebook: every field has a type, range or enum check, and the server repeats those checks. Without an API key the page runs a labelled scripted demo.",
+      "The form is stricter than the notebook: every field has a type, range or enum check, and the server repeats those checks. The agent demo is scripted. The server does not call a language model.",
     ],
     formula: "\\text{refuse if } p \\ge 0.10",
-    reading: "The language model may fill the form. It does not score the applicant or pick the cut-off.",
+    reading: "The scripted demo may fill the form. The tool scores the applicant and applies the frozen cut-off.",
     lab: "/ensembles/learn/credit-risk-agent",
     checkpoint: {
       prompt: "Who chooses the threshold?",
