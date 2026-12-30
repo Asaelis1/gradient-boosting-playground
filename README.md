@@ -230,3 +230,7 @@ Dataset: S. Moro, P. Cortez & P. Rita, UCI Machine Learning Repository, Bank Mar
 - **Side-by-side baselines (`src/ml/baselines.ts`):** Evaluates L2-regularized **Logistic Regression** and a **Single CART Decision Tree** on the exact same development split / CV folds and holdout test set as GBDT.
 - **Interactive 2D / 3D probability surface (`src/components/Surface3D.tsx`):** Three.js 3D surface sharing the exact worker-computed `SurfaceGrid` with the 2D heatmap (0.00 max deviation at shared grid points), explicit 0–1 Z height and colorbar, rotate/zoom/pan/reset/top-view, numeric hover readout with axis units + run ID + round, optional threshold plane consistent with `call-none`/`call-all`, and 2D fallback.
 - **Small fixes:** Updated Hessian explanation in `MathPanel` to describe log-loss curvature; aligned step-math split & leaf examples with the selected customer's actual path through tree `#m`; fixed the smoke-script `m`/`dm` logging mismatch; injected build SHA into the site footer (`__BUILD_SHA__`).
+
+## Unit 2 architecture
+
+Unit 2 lives under `/ensembles`. Lessons and the lab share a capability registry, a population StandardScaler fitted on training rows only, and the experiment contract `unit2-experiment-v1`. Development thresholds are chosen on held-out `xval` rows after fitting only on `xfit`. See `docs/unit2-architecture.md`.

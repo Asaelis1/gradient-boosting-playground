@@ -40,9 +40,11 @@ import {
   lectureVector,
   manhattan,
   standardiseRows,
+  standardiseTrainThenQuery,
 } from "../ml/unit2/distances";
 import { imageAt, knnDigit, loadMnist } from "../ml/unit2/digits";
 import { liveKnnAuc, stratifiedSplit } from "../ml/unit2/live";
+import { fitStandardScaler, transformStandard } from "../ml/unit2/scaler";
 import { cheapestThreshold, creditCost, nt } from "../ml/unit2/money";
 
 function Checkpoint({
@@ -63,7 +65,9 @@ function Checkpoint({
   const { progress, saveExercise } = useAuth();
   const saved = progress.exercises[id] ?? progress.chapters[id]?.checkpoint;
   const [choice, setChoice] = useState(saved?.choice ?? "");
-  const revealed = Boolean(saved?.revealed);
+  const [retry, setRetry] = useState(false);
+  const revealed = Boolean(saved?.revealed) && !retry;
+  const correct = (revealed ? saved?.choice : choice) === answer;
   return (
     <section className="checkpoint" id="checkpoint">
       <h2>Checkpoint · predict, then reveal</h2>
@@ -77,13 +81,18 @@ function Checkpoint({
         ))}
       </div>
       {!revealed ? (
-        <button className="btn play" disabled={!choice} onClick={() => { saveExercise(id, { choice, revealed: true }); onDone(); }}>
+        <button className="btn play" disabled={!choice} onClick={() => {
+          saveExercise(id, { choice, revealed: true });
+          setRetry(false);
+          if (choice === answer) onDone();
+        }}>
           Commit answer
         </button>
       ) : (
         <div className="reveal">
-          <strong>{saved?.choice === answer ? "Correct." : `Answer: ${answer}.`}</strong>
+          <strong>{correct ? "Correct. Chapter marked mastered." : "Attempted. The chapter is not marked mastered yet."}</strong>
           <p>{explain}</p>
+          {!correct && <button className="btn" onClick={() => { setRetry(true); setChoice(""); }}>Try again</button>}
         </div>
       )}
     </section>
@@ -293,36 +302,91 @@ function DistanceWidget() {
   const [john, setJohn] = useState(JOHN);
   const [scaling, setScaling] = useState<"raw" | "max" | "standard">("raw");
   const [metric, setMetric] = useState("euclidean");
+  const [fitMode, setFitMode] = useState<"lecture" | "train">("train");
+  const [k, setK] = useState(3);
+  const [weights, setWeights] = useState<"uniform" | "distance">("uniform");
+  const prepared = useMemo(() => {
+    const known = LECTURE.map(lectureVector);
+    const query = lectureVector(john);
+    if (scaling === "raw") return { known, query, note: "Raw coordinates." };
+    if (fitMode === "train") {
+      if (scaling === "max") {
+        const max = [0, 1, 2].map((j) => Math.max(...known.map((row) => row[j])));
+        return {
+          known: known.map((row) => row.map((v, j) => (max[j] === 0 ? 0 : v / max[j]))),
+          query: query.map((v, j) => (max[j] === 0 ? 0 : v / max[j])),
+          note: "Training-only divide-by-max: maxima come from the five known customers. Moving John does not rescale them.",
+        };
+      }
+      const scaled = standardiseTrainThenQuery(known, query);
+      return { known: scaled.train, query: scaled.query, note: "Training-only StandardScaler: mean and population scale come from the five known customers." };
+    }
+    const all = [...known, query];
+    const vectors = scaling === "max" ? divideByMax(all) : standardiseRows(all);
+    return { known: vectors.slice(0, 5), query: vectors[5], note: "Lecture mode recomputes scaling over the five known customers plus John, matching the notebook illustration." };
+  }, [john, scaling, fitMode]);
   const rows = useMemo(() => {
-    const people = [...LECTURE, john];
-    let vectors = people.map(lectureVector);
-    if (scaling === "max") vectors = divideByMax(vectors);
-    if (scaling === "standard") vectors = standardiseRows(vectors);
-    const query = vectors[vectors.length - 1];
     return LECTURE.map((person, i) => {
-      const v = vectors[i];
-      let distance = euclidean(query, v);
-      if (metric === "manhattan") distance = manhattan(query, v);
-      if (metric === "chebyshev") distance = chebyshev(query, v);
-      if (metric === "cosine") distance = cosineSimilarity(query, v);
-      return { name: person.name, distance, response: person.response };
-    }).sort((a, b) => (metric === "cosine" ? b.distance - a.distance : a.distance - b.distance));
-  }, [john, scaling, metric]);
+      const v = prepared.known[i];
+      const q = prepared.query;
+      let distance = euclidean(q, v);
+      if (metric === "manhattan") distance = manhattan(q, v);
+      if (metric === "chebyshev") distance = chebyshev(q, v);
+      if (metric === "cosine") distance = cosineSimilarity(q, v);
+      const contrib = q.map((value, j) => {
+        const delta = value - v[j];
+        if (metric === "manhattan") return Math.abs(delta);
+        if (metric === "chebyshev") return Math.abs(delta);
+        if (metric === "cosine") return value * v[j];
+        return delta * delta;
+      });
+      return { name: person.name, distance, response: person.response, contrib };
+    }).sort((a, b) => (metric === "cosine" ? b.distance - a.distance : a.distance - b.distance || a.name.localeCompare(b.name)));
+  }, [prepared, metric]);
+  const vote = useMemo(() => {
+    const chosen = rows.slice(0, Math.min(k, rows.length));
+    let yes = 0;
+    let total = 0;
+    for (const row of chosen) {
+      const w = weights === "distance" ? 1 / (row.distance + 1e-9) : 1;
+      total += w;
+      if (row.response === "Yes") yes += w;
+    }
+    return { chosen, p: total ? yes / total : 0, label: yes / (total || 1) >= 0.5 ? "Yes" : "No" };
+  }, [rows, k, weights]);
   const mixed = MIXED;
   const ageRange = 60;
+  const formula = metric === "manhattan"
+    ? "Manhattan sums absolute coordinate differences."
+    : metric === "chebyshev"
+      ? "Chebyshev uses the largest absolute coordinate difference."
+      : metric === "cosine"
+        ? "Cosine similarity compares directions. Larger means closer. It is not a probability. A zero vector returns similarity 0."
+        : "Euclidean distance is the square root of the sum of squared differences.";
+  const finiteJohn = Number.isFinite(john.age) && Number.isFinite(john.income) && Number.isInteger(john.children) && john.children >= 0;
   return (
     <div className="card">
       <div className="money-row">
-        <label className="stack">Age <input type="number" value={john.age} onChange={(e) => setJohn({ ...john, age: Number(e.target.value) })} /></label>
-        <label className="stack">Income <input type="number" value={john.income} onChange={(e) => setJohn({ ...john, income: Number(e.target.value) })} /></label>
-        <label className="stack">Children <input type="number" value={john.children} onChange={(e) => setJohn({ ...john, children: Number(e.target.value) })} /></label>
-        <label className="stack">Scaling
-          <select value={scaling} onChange={(e) => setScaling(e.target.value as typeof scaling)}>
-            <option value="raw">raw</option>
-            <option value="max">divide by max</option>
-            <option value="standard">standardise</option>
-          </select>
-        </label>
+        {metric !== "hamming" && metric !== "gower" && (
+          <>
+            <label className="stack">Age <input type="number" value={john.age} onChange={(e) => setJohn({ ...john, age: Number(e.target.value) })} /></label>
+            <label className="stack">Income <input type="number" value={john.income} onChange={(e) => setJohn({ ...john, income: Number(e.target.value) })} /></label>
+            <label className="stack">Children <input type="number" min={0} step={1} value={john.children} onChange={(e) => setJohn({ ...john, children: Number(e.target.value) })} /></label>
+            <label className="stack">Scaling
+              <select value={scaling} onChange={(e) => setScaling(e.target.value as typeof scaling)}>
+                <option value="raw">raw</option>
+                <option value="max">divide by max</option>
+                <option value="standard">standardise</option>
+              </select>
+            </label>
+            <label className="stack">Scaler fit
+              <select value={fitMode} onChange={(e) => setFitMode(e.target.value as typeof fitMode)}>
+                <option value="train">training-only, known customers</option>
+                <option value="lecture">lecture, includes John</option>
+              </select>
+            </label>
+          </>
+        )}
         <label className="stack">Metric
           <select value={metric} onChange={(e) => setMetric(e.target.value)}>
             <option value="euclidean">Euclidean</option>
@@ -333,33 +397,67 @@ function DistanceWidget() {
             <option value="gower">Gower</option>
           </select>
         </label>
+        {metric !== "hamming" && metric !== "gower" && (
+          <>
+            <label className="stack">k <input type="number" min={1} max={5} value={k} onChange={(e) => setK(Number(e.target.value))} /></label>
+            <label className="stack">Votes
+              <select value={weights} onChange={(e) => setWeights(e.target.value as typeof weights)}>
+                <option value="uniform">uniform</option>
+                <option value="distance">distance-weighted</option>
+              </select>
+            </label>
+          </>
+        )}
       </div>
+      {!finiteJohn && <p>Age and income must be finite, and children must be a whole number 0 or greater.</p>}
       {metric === "hamming" || metric === "gower" ? (
-        <table className="data-table">
-          <thead><tr><th>Pair</th><th>Hamming</th><th>Gower</th></tr></thead>
-          <tbody>
-            {[["A", "B"], ["A", "C"], ["B", "C"]].map(([a, b]) => {
-              const left = mixed.find((row) => row.name === a)!;
-              const right = mixed.find((row) => row.name === b)!;
-              const ham = hamming([left.color, left.married], [right.color, right.married]);
-              // One-hot Hamming in the notebook uses four dummy columns: A-B 0.5, A-C 1.0, B-C 0.5.
-              const notebookHam = a === "A" && b === "C" ? 1 : 0.5;
-              return <tr key={a + b}><td>{a}–{b}</td><td>{notebookHam.toFixed(1)} <span className="fine">(raw category mismatch {ham.toFixed(1)})</span></td><td>{gower(left, right, ageRange).toFixed(3)}</td></tr>;
-            })}
-          </tbody>
-        </table>
+        <>
+          <p>Mixed-data exercise. John age/income/children controls do not apply here. Hamming on original categories is not the same as Hamming on one-hot columns.</p>
+          <table className="data-table">
+            <thead><tr><th>Pair</th><th>Hamming</th><th>Gower</th><th>Gower age / colour / married</th></tr></thead>
+            <tbody>
+              {[["A", "B"], ["A", "C"], ["B", "C"]].map(([a, b]) => {
+                const left = mixed.find((row) => row.name === a)!;
+                const right = mixed.find((row) => row.name === b)!;
+                const ham = hamming([left.color, left.married], [right.color, right.married]);
+                const notebookHam = a === "A" && b === "C" ? 1 : 0.5;
+                const age = Math.abs(left.age - right.age) / ageRange;
+                const color = left.color === right.color ? 0 : 1;
+                const married = left.married === right.married ? 0 : 1;
+                return <tr key={a + b}><td>{a}–{b}</td><td>{notebookHam.toFixed(1)} <span className="fine">(raw category mismatch {ham.toFixed(1)})</span></td><td>{gower(left, right, ageRange).toFixed(3)}</td><td>{age.toFixed(3)} / {color} / {married}</td></tr>;
+              })}
+            </tbody>
+          </table>
+          <p>Gower(A, B) = (20/60 + 1 + 0) / 3 = 0.444.</p>
+        </>
       ) : (
-        <table className="data-table">
-          <thead><tr><th>Customer</th><th>{metric === "cosine" ? "Similarity" : "Distance"}</th><th>Response</th></tr></thead>
-          <tbody>{rows.map((row) => <tr key={row.name}><td>{row.name}</td><td>{row.distance.toFixed(3)}</td><td>{row.response}</td></tr>)}</tbody>
-        </table>
+        <>
+          <p>{formula} {prepared.note}</p>
+          <table className="data-table">
+            <thead><tr><th>Customer</th><th>{metric === "cosine" ? "Similarity" : "Distance"}</th><th>Response</th><th>Age</th><th>Income</th><th>Children</th></tr></thead>
+            <tbody>{rows.map((row) => <tr key={row.name}><td>{row.name}</td><td>{row.distance.toFixed(3)}</td><td>{row.response}</td><td>{row.contrib[0].toFixed(3)}</td><td>{row.contrib[1].toFixed(3)}</td><td>{row.contrib[2].toFixed(3)}</td></tr>)}</tbody>
+          </table>
+          <p>k={k} {weights} vote: {vote.chosen.map((row) => row.name).join(", ")}. Predicted {vote.label}, P(Yes)={vote.p.toFixed(3)}. Exact distance ties break by name.</p>
+        </>
       )}
-      <p>Notebook check, scaled Michael vs John: Euclidean 0.500, Manhattan 0.526, Chebyshev 0.500, cosine 0.945. Divide-by-max uses the maximum over all six people, including John.</p>
-      <svg viewBox="0 0 320 180" className="chart-svg" role="img" aria-label="Age versus income">
-        {LECTURE.map((person) => (
-          <circle key={person.name} cx={20 + person.age * 3.2} cy={160 - person.income * 0.28} r={5} fill={person.response === "Yes" ? "#009e73" : "#d55e00"} />
-        ))}
-        <circle cx={20 + john.age * 3.2} cy={160 - john.income * 0.28} r={7} fill="#f0e442" stroke="#2b2a27" />
+      <p>Notebook check, scaled Michael vs John: Euclidean 0.500, Manhattan 0.526, Chebyshev 0.500, cosine 0.945. The plot is a 2D age-income projection of the three-feature geometry; children are omitted from the picture.</p>
+      <svg viewBox="0 0 360 210" className="chart-svg" role="img" aria-label="Age versus income, labelled customers">
+        <text x="8" y="14" fontSize="10">income</text>
+        <text x="300" y="202" fontSize="10">age</text>
+        {LECTURE.map((person, i) => {
+          const x = 30 + (scaling === "raw" ? person.age : prepared.known[i][0] * 40 + 80);
+          const y = 180 - (scaling === "raw" ? person.income * 0.28 : prepared.known[i][1] * 40 + 80);
+          const linked = vote.chosen.some((row) => row.name === person.name);
+          return (
+            <g key={person.name}>
+              {linked && <line x1={x} y1={y} x2={30 + (scaling === "raw" ? john.age : prepared.query[0] * 40 + 80)} y2={180 - (scaling === "raw" ? john.income * 0.28 : prepared.query[1] * 40 + 80)} stroke="#2b2a27" strokeWidth="1" />}
+              <circle cx={x} cy={y} r={5} fill={person.response === "Yes" ? "#009e73" : "#d55e00"} />
+              <text x={x + 6} y={y - 6} fontSize="9">{person.name}</text>
+            </g>
+          );
+        })}
+        <circle cx={30 + (scaling === "raw" ? john.age : prepared.query[0] * 40 + 80)} cy={180 - (scaling === "raw" ? john.income * 0.28 : prepared.query[1] * 40 + 80)} r={7} fill="#f0e442" stroke="#2b2a27" />
+        <text x={36 + (scaling === "raw" ? john.age : prepared.query[0] * 40 + 80)} y={174 - (scaling === "raw" ? john.income * 0.28 : prepared.query[1] * 40 + 80)} fontSize="9">John</text>
       </svg>
     </div>
   );
@@ -405,23 +503,23 @@ function KnnWidget() {
         yMax={1}
         height={180}
       />
-      <p>{row ? `Notebook k=${k}: train ${row[1].toFixed(3)}, test ${row[2].toFixed(3)}.` : "Notebook k=15 scaled test AUC 0.738; unscaled 0.648."} Notebook best test k=201, labelled notebook, chosen on test. Decision regions use k = 1, 21 and 201 on AGE and LIMIT_BAL.</p>
+      <p>{row ? `Notebook k=${k}: train ${row[1].toFixed(3)}, test ${row[2].toFixed(3)}.` : "Notebook k=15 scaled test AUC 0.738; unscaled 0.648."} Notebook best test k=201, labelled notebook, chosen on test. Requested k={k}, scaling {scaled ? "on" : "off"}. The live sample uses the same seeded 1,800-row credit sample as the lab. The region plot is a separate two-feature demonstration on AGE and LIMIT_BAL.</p>
       <CvKLine />
       <p>Prediction cost for 9,000 test customers: logistic 0.001 s, forest 0.073 s, XGBoost 0.011 s, KNN k=201 0.516 s.</p>
       <button className="btn" onClick={() => {
-        setLive("Running live KNN on a 1,200-row sample…");
+        setLive("Running live KNN on the seeded 1,800-row sample…");
         void loadCredit().then((table) => {
-          const result = liveKnnAuc(table, 1200, Math.min(k, 51), scaled);
-          setLive(`Live sample: train AUC ${result.trainAuc?.toFixed(3) ?? "n/a"}, test AUC ${result.testAuc?.toFixed(3) ?? "n/a"} on ${result.nTrain} / ${result.nTest} rows. This is not the notebook score.`);
+          const result = liveKnnAuc(table, 1800, k, scaled);
+          setLive(`Requested k=${k}, effective k=${k}, scaling ${scaled ? "on" : "off"}. Live sample: train AUC ${result.trainAuc?.toFixed(3) ?? "n/a"}, test AUC ${result.testAuc?.toFixed(3) ?? "n/a"} on ${result.nTrain} / ${result.nTest} rows. This is not the notebook score.`);
         }).catch((err: Error) => setLive(err.message));
       }}>Run live sample KNN</button>
       <p>{live}</p>
-      <KnnRegions k={k === 1 || k === 201 ? k : 21} />
+      <KnnRegions k={k} scaled={scaled} />
     </div>
   );
 }
 
-function KnnRegions({ k }: { k: number }) {
+function KnnRegions({ k, scaled }: { k: number; scaled: boolean }) {
   const [cells, setCells] = useState<number[] | null>(null);
   useEffect(() => {
     let cancel = false;
@@ -430,17 +528,23 @@ function KnnRegions({ k }: { k: number }) {
       const train = split.train;
       const age = table.cols.AGE;
       const limit = table.cols.LIMIT_BAL;
+      const trainRows = train.map((i) => [age[i], limit[i]]);
+      const scaler = scaled ? fitStandardScaler(trainRows) : null;
+      const prep = (a: number, lim: number) => (scaler ? transformStandard(scaler, [[a, lim]])[0] : [a, lim]);
+      const stored = trainRows.map((row) => (scaler ? transformStandard(scaler, [row])[0] : row));
       const grid = 16;
       const values: number[] = [];
+      const effective = Math.min(k, train.length);
       for (let gy = 0; gy < grid; gy++) {
         for (let gx = 0; gx < grid; gx++) {
           const a = 21 + (gx / (grid - 1)) * 50;
           const lim = 10000 + (gy / (grid - 1)) * 400000;
+          const q = prep(a, lim);
           const best: { d: number; y: number }[] = [];
-          for (const i of train) {
-            const d = ((age[i] - a) / 20) ** 2 + ((limit[i] - lim) / 150000) ** 2;
-            const item = { d, y: table.y[i] };
-            if (best.length < k) best.push(item);
+          for (let t = 0; t < train.length; t++) {
+            const d = (stored[t][0] - q[0]) ** 2 + (stored[t][1] - q[1]) ** 2;
+            const item = { d, y: table.y[train[t]] };
+            if (best.length < effective) best.push(item);
             else {
               let worst = 0;
               for (let b = 1; b < best.length; b++) if (best[b].d > best[worst].d) worst = b;
@@ -453,10 +557,10 @@ function KnnRegions({ k }: { k: number }) {
       if (!cancel) setCells(values);
     });
     return () => { cancel = true; };
-  }, [k]);
+  }, [k, scaled]);
   return (
     <div>
-      <p>Live coarse decision regions, k={k}, AGE and LIMIT_BAL, on an 800-row sample. Green is lower default probability.</p>
+      <p>Two-feature demonstration, requested k={k}, scaling {scaled ? "training StandardScaler" : "raw"}, AGE and LIMIT_BAL, on an 800-row sample. This is not the 23-feature credit KNN. Green is lower default probability.</p>
       <div className="region-grid">
         {(cells ?? Array(256).fill(0)).map((v, i) => (
           <span key={i} style={{ background: `rgb(${Math.round(40 + v * 180)}, ${Math.round(160 - v * 80)}, 80)` }} />
@@ -704,6 +808,17 @@ export function Unit2ChapterPage() {
   );
 }
 
+function Identifiers() {
+  const [text, setText] = useState("Loading artifact identifiers…");
+  useEffect(() => {
+    void fetch("/data/unit2-identifiers.json").then((r) => r.json()).then((data) => {
+      const rows = Object.entries(data.artifacts as Record<string, string>).map(([name, hash]) => `${name} ${hash}`);
+      setText(`Data and model artifacts: ${rows.join("; ")}.`);
+    }).catch(() => setText("Artifact identifiers are not available."));
+  }, []);
+  return <p>{text}</p>;
+}
+
 function HyperTable() {
   return (
     <table className="data-table">
@@ -745,8 +860,12 @@ export function Unit2ReproPage() {
   return (
     <article className="reading solo">
       <h1>Unit 2 reproducibility</h1>
-      <p>Notebook AUCs are the saved outputs. Site reruns and live sample runs are labelled separately. Build: <code>{__BUILD_SHA__}</code></p>
+      <p>Notebook AUCs are the saved outputs. Site reruns and live sample runs are labelled separately. Commit: <code>{__BUILD_SHA__}</code></p>
       <p>Credit data: UCI Default of Credit Card Clients, 30,000 rows, CC BY 4.0. MNIST subset: 10,000 train and 2,000 test images, CC BY-SA 3.0 as stated by the Keras dataset documentation.</p>
+      <Identifiers />
+      <h2>Architecture and pipelines</h2>
+      <p>Lessons and the lab share one capability registry, one population StandardScaler, and the experiment contract <code>unit2-experiment-v1</code>. Development thresholds are chosen on <code>xval</code> after fitting only on <code>xfit</code>, then the frozen policy is scored on the outer test. The credit-risk demo stays scripted.</p>
+      <p>Live fits name the algorithm and backend before scoring. Unavailable models are refused. Digits report accuracy. Saved lab runs keep the dataset sample, requested and effective settings, fit time, and prediction time.</p>
       <h2>Notebook parity</h2>
       <table className="data-table">
         <thead><tr><th>Model</th><th>Train AUC</th><th>Test AUC</th><th>F1</th></tr></thead>

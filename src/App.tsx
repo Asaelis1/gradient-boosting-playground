@@ -11,7 +11,12 @@ function Shell() {
   const { account, progress, signOut, saveNotice } = useAuth();
   const done = CHAPTERS.filter((c) => progress.chapters[c.id]?.done).length;
   const unit2Done = UNIT2_ORDER.filter((id) => progress.chapters[id]?.done).length;
-  const onUnit2 = useLocation().pathname.startsWith("/ensembles");
+  const location = useLocation();
+  const params = new URLSearchParams(location.search);
+  const dataset = params.get("dataset");
+  const model = params.get("model");
+  const onUnit2 = location.pathname.startsWith("/ensembles")
+    || (location.pathname === "/lab" && (dataset === "credit" || dataset === "digits" || (dataset === "bank" && Boolean(model) && model !== "gbdt")));
   return (
     <div className="site">
       <header className="site-nav">
@@ -64,7 +69,7 @@ function Shell() {
           Data: UCI Bank Marketing (45,211 rows, CC BY 4.0); UCI Default of Credit Card Clients (30,000 rows, CC BY 4.0); MNIST subset (12,000 images, CC BY-SA 3.0). Unit 1 excludes <code>duration</code> by default.
         </span>
         <span className="build-sha" data-testid="build-sha">
-          Source parent: <code>{__BUILD_SHA__}</code>
+          Commit: <code>{__BUILD_SHA__}</code>
         </span>
       </footer>
     </div>

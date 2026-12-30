@@ -60,14 +60,20 @@ def export_forest(forest: RandomForestClassifier) -> dict:
 
 
 def cheapest(y, prob, cost_fn, cost_fp):
-    best_t, best = 0.02, float("inf")
-    for t in np.linspace(0.02, 0.95, 200):
+    """Exact search over observed scores, plus approve-all and refuse-all."""
+    y = np.asarray(y)
+    prob = np.asarray(prob, dtype=float)
+    candidates = [("approve-all", np.inf), ("refuse-all", -np.inf)]
+    for score in np.unique(prob[np.isfinite(prob)]):
+        candidates.append(("score", float(score)))
+    best_t, best = np.inf, float("inf")
+    for policy, t in candidates:
         refuse = prob >= t
         fn = int(((y == 1) & ~refuse).sum())
         fp = int(((y == 0) & refuse).sum())
         cost = fn * cost_fn + fp * cost_fp
-        if cost < best:
-            best, best_t = cost, float(t)
+        if cost < best or (cost == best and policy == "approve-all"):
+            best, best_t = cost, 1.0 if policy == "approve-all" else (0.0 if policy == "refuse-all" else float(t))
     return best_t, best
 
 
@@ -116,24 +122,38 @@ def main() -> None:
     stack.fit(xtr, ytr)
     members["stacking"] = stack.predict_proba(xte)[:, 1]
 
+    # Thresholds use models fitted on xfit only. xval was excluded from that fit.
+    # After the threshold is frozen, members above are refit on all of xtr and scored on xte.
+    from sklearn.base import clone
+
     honest = {}
-    for name, model in [("logreg", logit), ("rf", rf), ("knn", knn), ("stacking", stack)]:
-        # Refit choice uses the validation slice only.
-        if name == "stacking":
-            clone_note = "development threshold chosen on the validation slice of the training half"
-        else:
-            clone_note = "development threshold chosen on the validation slice of the training half"
-        val_prob = model.predict_proba(xval)[:, 1]
+    dev_models = {
+        "logreg": make_pipeline(StandardScaler(), LogisticRegression(max_iter=5000)),
+        "rf": RandomForestClassifier(n_estimators=80, max_depth=12, max_features="sqrt", n_jobs=-1, random_state=1),
+        "knn": make_pipeline(StandardScaler(), KNeighborsClassifier(n_neighbors=51, n_jobs=-1)),
+        "stacking": StackingClassifier(estimators=estimators, final_estimator=LogisticRegression(), cv=5, stack_method="predict_proba", n_jobs=-1),
+    }
+    if xgb_model is not None:
+        dev_models["xgb"] = XGBClassifier(
+            n_estimators=187, learning_rate=0.05, max_depth=3, subsample=0.8,
+            colsample_bytree=0.8, tree_method="hist", random_state=1, n_jobs=-1, eval_metric="auc",
+        )
+    for name, model in dev_models.items():
+        fitted = clone(model)
+        fitted.fit(xfit, yfit)
+        val_prob = fitted.predict_proba(xval)[:, 1]
         t, _ = cheapest(yval, val_prob, 15000, 1500)
-        test_cost = cheapest(yte, members[name], 15000, 1500)
+        test_prob = members[name]
         honest[name] = {
             "devThreshold": t,
             "testCostAtDevThreshold": int(
-                (((yte == 1) & ~(members[name] >= t)).sum() * 15000)
-                + (((yte == 0) & (members[name] >= t)).sum() * 1500)
+                (((yte == 1) & ~(test_prob >= t)).sum() * 15000)
+                + (((yte == 0) & (test_prob >= t)).sum() * 1500)
             ),
-            "note": clone_note,
-            "testCheapest": {"threshold": test_cost[0], "cost": int(test_cost[1])},
+            "note": "threshold chosen on xval after fitting only on xfit; test scored after refit on xtr",
+            "fitRows": "xfit",
+            "thresholdRows": "xval",
+            "testCheapest": {"threshold": cheapest(yte, test_prob, 15000, 1500)[0], "cost": int(cheapest(yte, test_prob, 15000, 1500)[1])},
         }
 
     curves = {

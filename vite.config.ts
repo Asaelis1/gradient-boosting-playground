@@ -10,7 +10,7 @@ function normalizeSha(value: string | undefined | null): string | null {
   const sha = value?.trim();
   if (!sha) return null;
   if (!/^[0-9a-f]{7,40}$/i.test(sha)) return null;
-  return sha.slice(0, 7).toLowerCase();
+  return sha.toLowerCase();
 }
 
 function readEnvSha(): string | null {
@@ -19,7 +19,7 @@ function readEnvSha(): string | null {
 
 function readGitSha(): string | null {
   try {
-    return normalizeSha(execSync("git rev-parse --short HEAD", { encoding: "utf8" }));
+    return normalizeSha(execSync("git rev-parse HEAD", { encoding: "utf8" }));
   } catch {
     return null;
   }
@@ -37,7 +37,7 @@ function getBuildSha(): string {
   // Prefer a publish-time stamp of the commit being deployed. A committed file
   // cannot contain its own commit SHA, so the publish step writes this file
   // after the last commit and the host build reads it.
-  return readEnvSha() ?? readFileSha() ?? readGitSha() ?? "dev";
+  return readEnvSha() ?? readGitSha() ?? readFileSha() ?? "dev";
 }
 
 export default defineConfig({

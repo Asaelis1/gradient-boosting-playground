@@ -1,4 +1,5 @@
 import { rocAuc } from "../metrics";
+import { fitStandardScaler, transformStandard } from "./scaler";
 
 export interface CreditTable {
   features: string[];
@@ -41,14 +42,7 @@ function matrix(table: CreditTable, idx: number[]): number[][] {
 }
 
 function standardize(train: number[][], rows: number[][]): number[][] {
-  const d = train[0]?.length ?? 0;
-  const mean = Array(d).fill(0);
-  const sd = Array(d).fill(0);
-  for (const row of train) for (let j = 0; j < d; j++) mean[j] += row[j];
-  for (let j = 0; j < d; j++) mean[j] /= train.length || 1;
-  for (const row of train) for (let j = 0; j < d; j++) sd[j] += (row[j] - mean[j]) ** 2;
-  for (let j = 0; j < d; j++) sd[j] = Math.sqrt(sd[j] / (train.length || 1)) || 1;
-  return rows.map((row) => row.map((v, j) => (v - mean[j]) / sd[j]));
+  return transformStandard(fitStandardScaler(train), rows);
 }
 
 export function knnProbabilities(table: CreditTable, trainIdx: number[], queryIdx: number[], k: number, scaled: boolean): number[] {
@@ -74,14 +68,30 @@ export function knnProbabilities(table: CreditTable, trainIdx: number[], queryId
   });
 }
 
-export function liveKnnAuc(table: CreditTable, sample = 2000, k = 15, scaled = true): { trainAuc: number | null; testAuc: number | null; nTrain: number; nTest: number } {
-  const n = Math.min(sample, table.rows);
-  const y = table.y.slice(0, n);
+function seededSample(n: number, size: number, seed = 1): number[] {
+  const idx = Array.from({ length: n }, (_, i) => i);
+  let state = seed >>> 0;
+  const rand = () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  for (let i = idx.length - 1; i > 0; i--) {
+    const j = Math.floor(rand() * (i + 1));
+    [idx[i], idx[j]] = [idx[j], idx[i]];
+  }
+  return idx.slice(0, Math.min(size, n)).sort((a, b) => a - b);
+}
+
+export function liveKnnAuc(table: CreditTable, sample = 1800, k = 15, scaled = true): { trainAuc: number | null; testAuc: number | null; nTrain: number; nTest: number } {
+  const idx = seededSample(table.rows, sample, 1);
+  const y = idx.map((i) => table.y[i]);
   const slice: CreditTable = {
     features: table.features,
-    cols: Object.fromEntries(table.features.map((name) => [name, table.cols[name].slice(0, n)])),
+    cols: Object.fromEntries(table.features.map((name) => [name, idx.map((row) => table.cols[name][row])])),
     y,
-    rows: n,
+    rows: idx.length,
   };
   const split = stratifiedSplit(y, 0.3, 1);
   const trainProb = knnProbabilities(slice, split.train, split.train, k, scaled);

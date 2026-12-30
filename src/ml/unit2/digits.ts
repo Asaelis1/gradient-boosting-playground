@@ -19,9 +19,11 @@ let cache: MnistData | null = null;
 export async function loadMnist(): Promise<MnistData> {
   if (cache) return cache;
   const meta = (await (await fetch("/data/mnist-subset.json")).json()) as MnistMeta;
-  const packed = await (await fetch("/data/mnist-subset.bin.gz")).arrayBuffer();
-  const stream = new Blob([packed]).stream().pipeThrough(new DecompressionStream("gzip"));
-  const raw = new Uint8Array(await new Response(stream).arrayBuffer());
+  const packed = new Uint8Array(await (await fetch("/data/mnist-subset.bin.gz")).arrayBuffer());
+  const gzipped = packed.length >= 2 && packed[0] === 0x1f && packed[1] === 0x8b;
+  const raw = gzipped
+    ? new Uint8Array(await new Response(new Blob([packed]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer())
+    : packed;
   const trainBytes = meta.train * meta.pixels;
   cache = {
     meta,

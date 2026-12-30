@@ -31,20 +31,20 @@ export const UNIT2_CHAPTERS: Record<Unit2Slug, Unit2Chapter> = {
   "baselines-and-costs": {
     slug: "baselines-and-costs",
     title: "Baselines and costs",
-    question: "Why can a tree with train AUC 1.000 be worse than approving everyone?",
+    question: "Why can a tree with train AUC 1.000 still have a high decision cost?",
     concept: [
       "The credit file has 30,000 clients and a 22.1% default rate. The notebook splits it 70/30 with seed 1: 21,000 train and 9,000 test.",
-      "Approve everyone scores AUC 0.500. Logistic regression scores test AUC 0.722. An unlimited tree scores train AUC 1.000 and test AUC 0.598, with 6,657 nodes.",
+      "Approve everyone scores AUC 0.500. The unlimited tree's test AUC is 0.598, which is above that constant-score AUC. Ranking and decision cost are different questions: under NT$ 15,000 / 1,500, a poorly ranked tree can still cost more than a named policy such as approve-all.",
       "A missed defaulter costs NT$ 15,000. Refusing a good customer costs NT$ 1,500. Those prices are assumptions, and they make the two errors unequal.",
     ],
     formula: "\\text{cost} = 15000\\,FN + 1500\\,FP",
     reading: "AUC compares ranking. The later money decision uses these two costs, not a 0.50 cut-off.",
     lab: "/lab?dataset=credit&model=reference&tab=evaluate",
     checkpoint: {
-      prompt: "Why can a tree with train AUC 1.000 be worse than approving everyone?",
-      choices: ["It memorised training rows and ranks new customers poorly", "AUC cannot be 1", "The test set has no defaulters", "Logistic regression always wins"],
-      answer: "It memorised training rows and ranks new customers poorly",
-      explain: "The unlimited tree's test AUC is 0.598, below logistic regression at 0.722.",
+      prompt: "Why can a tree with train AUC 1.000 still have a high decision cost?",
+      choices: ["It memorised training rows, so its ranking and decision cost on new customers can both be poor", "AUC cannot be 1", "The test set has no defaulters", "A test AUC above 0.5 always beats approve-all on cost"],
+      answer: "It memorised training rows, so its ranking and decision cost on new customers can both be poor",
+      explain: "The unlimited tree's test AUC is 0.598, above the constant-score AUC of 0.5 and below logistic regression at 0.722. Cost needs the named 15,000 / 1,500 matrix, not the AUC column alone.",
     },
   },
   bagging: {
@@ -52,7 +52,7 @@ export const UNIT2_CHAPTERS: Record<Unit2Slug, Unit2Chapter> = {
     title: "Bagging",
     question: "Why does averaging help only when the trees disagree?",
     concept: [
-      "Three independent shops miss a shirt with probability 0.5 × 0.3 × 0.1 = 0.015. Three copies of the same shop do not help.",
+      "The shirt-shop product 0.5 × 0.3 × 0.1 = 0.015 is the chance that three independent shops all miss. It is an analogy for disagreement, not a derivation of majority-vote accuracy. Bagged trees are correlated: if each tree has variance σ² and pairwise correlation ρ, the average has variance σ²[ρ + (1−ρ)/B]. More trees shrink the second term and leave the correlated part.",
       "Bagging fits unlimited trees on bootstrap samples. The notebook sweeps 1, 2, 5, 10, 20, 50, 100 and 200 trees. With 200 trees, test AUC is 0.758.",
       "Three depth-2 bootstrap trees keep 13,288, 13,271 and 13,317 distinct customers of 21,000. The root is always PAY_1, but the next questions differ.",
     ],
@@ -93,7 +93,7 @@ export const UNIT2_CHAPTERS: Record<Unit2Slug, Unit2Chapter> = {
       "AdaBoost uses a depth-1 stump, 200 rounds, and the default learning rate 1.0. One stump scores test AUC 0.641. Two hundred stumps score 0.773.",
       "The first stump asks PAY_1 <= 1.5, with weighted error 0.179 and vote weight 1.52.",
     ],
-    formula: "\\alpha = \\tfrac{1}{2}\\ln\\frac{1-\\varepsilon}{\\varepsilon}",
+    formula: "\\alpha = \\ln\\frac{1-\\varepsilon}{\\varepsilon}",
     reading: "Stumps cannot memorise, so train and test curves stay close. Later stumps get less weight.",
     lab: "/lab?dataset=credit&model=adaboost&tab=train",
     checkpoint: {
@@ -151,7 +151,7 @@ export const UNIT2_CHAPTERS: Record<Unit2Slug, Unit2Chapter> = {
       "Decision regions use k = 1, 21 and 201 on standardised AGE and LIMIT_BAL. Predicting 9,000 test customers took 0.516 seconds for KNN k=201, against 0.001 seconds for logistic regression.",
     ],
     formula: "\\hat{y}(x) = \\text{majority vote of the } k \\text{ nearest training rows}",
-    reading: "Small k can memorise one neighbour. Large k eventually predicts the base rate.",
+    reading: "Small-k training AUC is a resubstitution diagnostic. A large k smooths the neighbourhood; it predicts the base rate only when the neighbourhood effectively covers the reference sample.",
     lab: "/lab?dataset=credit&model=knn&tab=evaluate&preset=credit-knn-k",
     checkpoint: {
       prompt: "Why is small k the complex end for KNN?",
@@ -166,7 +166,7 @@ export const UNIT2_CHAPTERS: Record<Unit2Slug, Unit2Chapter> = {
     question: "Why must the meta-model train on out-of-fold predictions?",
     concept: [
       "The base models are a 300-tree forest, XGBoost with 187 rounds, scaled logistic regression, and scaled KNN with k=51. The meta-model is logistic regression. cv is 5 and stack_method is predict_proba.",
-      "That is 24 base fits plus the meta-model. Test AUC is 0.782. Coefficients: rf 1.34, xgb 3.83, logreg −0.33, knn 0.49. The exercise turns passthrough on.",
+      "That is 24 base fits plus the meta-model. Test AUC is 0.782. Coefficients: rf 1.34, xgb 3.83, logreg −0.33, knn 0.49. These are conditional logistic coefficients, not normalised trust percentages, and they can move across folds. The exercise turns passthrough on.",
     ],
     formula: "p = \\sigma(b + \\beta_{rf} p_{rf} + \\beta_{xgb} p_{xgb} + \\beta_{lr} p_{lr} + \\beta_{knn} p_{knn})",
     reading: "Stacking comes after every base model, including KNN with k=51.",
@@ -239,7 +239,7 @@ export const UNIT2_CHAPTERS: Record<Unit2Slug, Unit2Chapter> = {
     title: "Review and reproducibility",
     question: "Which results depend on library versions?",
     concept: [
-      "Bagging and forests reduce variance. Boosting reduces bias and can overfit if it runs too long. KNN needs scaling and pays at prediction time.",
+      "Bagging and forests can reduce variance; they do not create independent models, and a deep forest can still overfit while adding latency and memory. Boosting reduces bias and can overfit if it runs too long. KNN needs a declared metric and representation, and it pays at prediction time. Native categorical handling does not make CatBoost immune to leakage or a bad split.",
       "The five notebook exercises are on this chapter: balanced class weights, early stopping at learning rates 0.3 and 0.01, stacking passthrough, choosing k by 5-fold cross-validation, and a missed-default cost of NT$ 5,000.",
       "Notebook AUCs are quoted from the saved outputs. A different library version can move the third decimal. Credit data is CC BY 4.0. The MNIST subset follows the CC BY-SA 3.0 statement in the Keras dataset documentation.",
     ],

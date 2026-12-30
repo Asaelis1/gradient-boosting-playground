@@ -8,9 +8,13 @@ import { encodeTable } from "../ml/features";
 import { loadCredit, sampleIndices } from "../ml/unit2/credit";
 import { loadMnist } from "../ml/unit2/digits";
 import { stratifiedSplit } from "../ml/unit2/live";
-import { bankProfit, chooseKByCv, fitAdaBoost, fitDummy, fitForest, fitKnn, fitLogistic, fitStacking, fitTree, type FitResult } from "../ml/unit2/models";
+import { canFitLive, capabilityFor } from "../ml/unit2/capabilities";
+import { EXPERIMENT_CONTRACT_VERSION, loadSavedRuns, saveRun, type SavedRun } from "../ml/unit2/experiment";
+import { applyMedianImputer, fitMedianImputer, hasNonFinite } from "../ml/unit2/impute";
+import { fitStandardScaler, transformStandard } from "../ml/unit2/scaler";
+import { bankProfit, chooseKByCv, fitAdaBoost, fitDummy, fitForest, fitKnn, fitLogistic, fitStacking, type FitResult } from "../ml/unit2/models";
 import { fitPyodideXgb } from "../ml/unit2/pyodideXgb";
-import { creditCost, nt } from "../ml/unit2/money";
+import { cheapestThreshold, creditCost, nt } from "../ml/unit2/money";
 import { DEFAULT_TOGGLES, type CompactDatasetFile } from "../types";
 
 const FAMILIES = [
@@ -94,7 +98,14 @@ export function Unit2Lab() {
   const [honest, setHonest] = useState("");
   const [pyodide, setPyodide] = useState("XGBoost stays precomputed until the Pyodide check is recorded.");
   const [liveXgb, setLiveXgb] = useState("");
+  const [runs, setRuns] = useState<SavedRun[]>([]);
+  const [neighbors, setNeighbors] = useState("");
   const hyper = LAB_HYPER[model] ?? LAB_HYPER.rf;
+  const capability = capabilityFor(model);
+  const task = dataset === "digits" ? "multiclass" : "binary";
+  const liveGate = canFitLive(model, dataset, task);
+
+  useEffect(() => { setRuns(loadSavedRuns()); }, []);
 
   const set = (key: string, value: string) => {
     const next = new URLSearchParams(params);
@@ -154,51 +165,99 @@ export function Unit2Lab() {
   };
 
   const run = () => {
+    if (!liveGate.ok) {
+      setFit(null);
+      setStatus(liveGate.reason);
+      return;
+    }
     setBusy(true);
-    setStatus("Fitting a live sample…");
+    setStatus(`Fitting ${capability.algorithm} · ${capability.backend}…`);
     void loadTable().then((table) => {
       const split = stratifiedSplit(table.y, 0.3, 1);
-      const xTrain = split.train.map((i) => table.x[i]);
+      let xTrain = split.train.map((i) => table.x[i]);
       const yTrain = split.train.map((i) => table.y[i]);
-      const xTest = split.test.map((i) => table.x[i]);
+      let xTest = split.test.map((i) => table.x[i]);
       const yTest = split.test.map((i) => table.y[i]);
+      let imputeNote = "";
+      if (hasNonFinite(xTrain) || hasNonFinite(xTest)) {
+        const medians = fitMedianImputer(xTrain);
+        xTrain = applyMedianImputer(medians, xTrain);
+        xTest = applyMedianImputer(medians, xTest);
+        imputeNote = " Missing values were filled with training-column medians.";
+      }
       const sqrt = Math.max(1, Math.round(Math.sqrt(table.x[0]?.length ?? 1)));
+      const started = performance.now();
       let result: FitResult;
       if (model === "reference") result = fitLogistic(xTrain, yTrain, xTest, yTest);
-      else if (model === "bagging") result = fitForest(xTrain, yTrain, xTest, yTest, trees, 12, table.x[0].length, 1, true);
-      else if (model === "rf") result = fitForest(xTrain, yTrain, xTest, yTest, trees, depth, sqrt, 1, false);
+      else if (model === "bagging") result = fitForest(xTrain, yTrain, xTest, yTest, trees, 12, table.x[0].length, 1, true, table.multiclass);
+      else if (model === "rf") result = fitForest(xTrain, yTrain, xTest, yTest, trees, depth, sqrt, 1, false, table.multiclass);
       else if (model === "adaboost") result = fitAdaBoost(xTrain, yTrain, xTest, yTest, rounds);
       else if (model === "knn") result = fitKnn(xTrain, yTrain, xTest, yTest, k, scaled, table.multiclass);
-      else if (model === "stacking") {
-        result = table.multiclass
-          ? fitForest(xTrain, yTrain, xTest, yTest, 15, 8, sqrt, 1, false)
-          : fitStacking(xTrain, yTrain, xTest, yTest, 5);
-        if (table.multiclass) result.note = "Digits stacking is not the notebook method. This live forest is labelled as a sample fit.";
-      } else if (model === "xgboost" || model === "catboost" || model === "gbdt") {
-        result = fitTree(xTrain, yTrain, xTest, yTest, 3);
-        result.note = model === "catboost"
-          ? "CatBoost cannot run live. Credit uses the notebook precompute. Bank Marketing uses the site CatBoost precompute."
-          : model === "xgboost"
-            ? "Notebook XGBoost curves are precomputed. This live depth-3 tree is not XGBoost."
-            : "Unit 1 GBDT runs in the bank lab. This live tree is only a sample stand-in.";
-      } else result = fitDummy(yTrain, yTest, table.multiclass);
-      if (model === "reference") {
-        const dummy = fitDummy(yTrain, yTest, table.multiclass);
-        const tree = fitTree(xTrain, yTrain, xTest, yTest, 40);
-        result.note = `${dummy.name}: test ${dummy.testScore?.toFixed(3)}. Logistic test ${result.testScore?.toFixed(3)}. Deep tree test ${tree.testScore?.toFixed(3)}. ${result.note}`;
-      }
+      else if (model === "stacking") result = fitStacking(xTrain, yTrain, xTest, yTest, 5);
+      else result = fitDummy(yTrain, yTest, table.multiclass);
+      const fitMs = performance.now() - started;
+      const predictStarted = performance.now();
+      const testPred = result.predict(xTest);
+      const predictMs = performance.now() - predictStarted;
+      result.note = `${result.note}${imputeNote}`;
       setFit(result);
-      const metric = table.multiclass ? "accuracy" : "AUC";
-      setStatus(`Live sample · ${dataset} · train ${result.trainScore?.toFixed(3) ?? "n/a"} ${metric} · test ${result.testScore?.toFixed(3) ?? "n/a"} ${metric}. Notebook rows stay separate.`);
+      const metric = result.metric === "accuracy" ? "accuracy" : "AUC";
+      setStatus(`Live sample · ${result.algorithm} · ${result.backend} · ${dataset} · ${xTrain.length}/${xTest.length} rows · train ${result.trainScore?.toFixed(3) ?? "n/a"} ${metric} · test ${result.testScore?.toFixed(3) ?? "n/a"} ${metric}. Fit ${fitMs.toFixed(0)} ms, predict ${predictMs.toFixed(0)} ms. Notebook rows stay separate.`);
       if (dataset === "credit" && model === "knn") {
-        const cv = chooseKByCv(xTrain, yTrain, [1, 3, 5, 11, 21, 51, 101], 5);
-        setHonest(`Notebook k=201, chosen on test, test AUC 0.754. Live 5-fold CV on this sample's training rows chose k=${cv.k}, mean CV AUC ${cv.cvAuc.toFixed(3)}. The precomputed training-half CV choice is shown beside the notebook value.`);
-      }
+        const cv = chooseKByCv(xTrain, yTrain, [1, 3, 5, 11, 21, 51, 101], 5, scaled);
+        setHonest(`Requested k=${k}, scaling ${scaled ? "on" : "off"}. Notebook k=201, chosen on test, test AUC 0.754. Live 5-fold CV on this sample's training rows, with the same scaling, chose k=${cv.k}, mean CV AUC ${cv.cvAuc.toFixed(3)}.`);
+        const query = xTest[0];
+        if (query) {
+          const scaler = scaled ? fitStandardScaler(xTrain) : null;
+          const prep = (row: number[]) => (scaler ? transformStandard(scaler, [row])[0] : row);
+          const q = prep(query);
+          const scored = xTrain.map((row, i) => {
+            const stored = prep(row);
+            let dist = 0;
+            for (let j = 0; j < stored.length; j++) dist += (stored[j] - q[j]) ** 2;
+            return { i, dist, y: yTrain[i] };
+          }).sort((a, b) => a.dist - b.dist || a.i - b.i).slice(0, Math.min(k, 8));
+          setNeighbors(`First test row neighbours, requested k=${k}, scaling ${scaled ? "training StandardScaler" : "raw"}, first ${scored.length} shown: ${scored.map((item) => `#${item.i} y=${item.y} d=${Math.sqrt(item.dist).toFixed(3)}`).join("; ")}`);
+        }
+      } else setNeighbors("");
       if (dataset === "bank" && !table.multiclass) {
-        const profit = bankProfit(yTest, result.predict(xTest), 8 / 60);
+        const profit = bankProfit(yTest, testPred, 8 / 60);
         setHonest(`Bank decision uses €8 call cost and €60 deposit. Live sample profit at the break-even threshold: €${profit.toFixed(0)}.`);
       }
-      if (dataset === "digits") setHonest("Digits use accuracy. There is no euro or NT$ decision.");
+      if (dataset === "digits") setHonest("Digits use accuracy and class labels. Binary AUC is not reported.");
+      if (dataset === "credit" && result.metric === "auc") {
+        const policy = cheapestThreshold(yTest, testPred, 15000, 1500);
+        setHonest((prev) => `${prev ? `${prev} ` : ""}Exact live policy on this sample's test rows: ${policy.policy} at ${Number.isFinite(policy.threshold) ? policy.threshold.toFixed(4) : policy.threshold}, cost ${nt(policy.cost)}.`);
+      }
+      setRuns(saveRun({
+        id: `${Date.now()}`,
+        spec: {
+          version: EXPERIMENT_CONTRACT_VERSION,
+          dataset,
+          datasetVersion: dataset === "credit" ? "credit-default-seeded-1800" : dataset === "digits" ? "mnist-first-800" : "bank-first-2500",
+          rowIds: [...split.train, ...split.test],
+          task: table.multiclass ? "multiclass" : "binary",
+          positiveClass: table.multiclass ? "digit" : "1",
+          preprocessing: { impute: "train-median", scale: model === "knn" && scaled ? "standard-train" : "none" },
+          model,
+          backend: result.backend,
+          requested: { k, scaled, trees, depth, rounds },
+          effective: { k: model === "knn" ? Math.min(k, xTrain.length) : k, scaled, trees, depth, rounds },
+          seed: 1,
+          folds: 5,
+          scoring: result.metric,
+          policy: "exact-score-search",
+        },
+        algorithm: result.algorithm,
+        backend: result.backend,
+        trainScore: result.trainScore,
+        testScore: result.testScore,
+        metric: result.metric,
+        fitMs,
+        predictMs,
+        note: result.note,
+        savedAt: new Date().toISOString(),
+      }));
     }).catch((err: Error) => setStatus(err.message)).finally(() => setBusy(false));
   };
 
@@ -265,7 +324,9 @@ export function Unit2Lab() {
           {model === "catboost" && dataset === "bank" && <BankCatboost />}
           {model === "catboost" && dataset === "digits" && <p>CatBoost is not precomputed for digits. Digits stay on KNN and the forest.</p>}
           {model === "knn" && dataset === "credit" && <CvKChoice />}
-          <button className="btn play" onClick={run} disabled={busy}>{busy ? "Fitting…" : "Fit live sample"}</button>
+          <p className="fine">Before fitting: {capability.algorithm} · {capability.backend} · {liveGate.ok ? "live TypeScript fit" : liveGate.reason}</p>
+          <p className="fine">Requested k={k}, scaling {scaled ? "on" : "off"}, trees {trees}, depth {depth}, rounds {rounds}. Contract {EXPERIMENT_CONTRACT_VERSION}.</p>
+          <button className="btn play" onClick={run} disabled={busy || !liveGate.ok}>{busy ? "Fitting…" : liveGate.ok ? "Fit live sample" : "Live fit unavailable"}</button>
         </aside>
         <div className="lab-main">
           <div className="lab-tabs">
@@ -283,17 +344,37 @@ export function Unit2Lab() {
               <button className="btn" onClick={() => {
                 setLiveXgb("Loading Pyodide XGBoost…");
                 void loadTable().then((table) => fitPyodideXgb(table.x, table.y)).then((result) => {
-                  setLiveXgb(`Live Pyodide sample: test AUC ${result.testAuc.toFixed(3)}, best round ${result.bestRound}, load ${Math.round(result.loadMs)} ms, fit ${Math.round(result.fitMs)} ms. This sample is not the notebook scoreboard.`);
+                  const fitted: FitResult = {
+                    name: "XGBoost, Pyodide",
+                    trainScore: null,
+                    testScore: result.testAuc,
+                    predict: () => result.prob,
+                    note: `Actual XGBoost in Pyodide. Best round ${result.bestRound}. This sklearn split is not the TypeScript split; row IDs are not shared.`,
+                    algorithm: "XGBoost",
+                    backend: "Pyodide",
+                    metric: "auc",
+                  };
+                  setFit(fitted);
+                  setLiveXgb(`Live Pyodide XGBoost: test AUC ${result.testAuc.toFixed(3)}, best round ${result.bestRound}, load ${Math.round(result.loadMs)} ms, fit ${Math.round(result.fitMs)} ms. Algorithm XGBoost, backend Pyodide. This sample is not the notebook scoreboard.`);
                 }).catch((err: Error) => setLiveXgb(err.message));
               }}>Run live Pyodide XGBoost on this sample</button>
               {liveXgb && <p>{liveXgb}</p>}
             </>
           )}
-          {tab === "evaluate" && dataset === "credit" && (
+          {tab === "evaluate" && fit && (
             <table className="data-table">
-              <thead><tr><th>Model</th><th>Train AUC</th><th>Test AUC</th><th>F1</th></tr></thead>
-              <tbody>{NOTEBOOK_BOARD.map((row) => <tr key={row[0]}>{row.map((cell) => <td key={cell}>{cell}</td>)}</tr>)}</tbody>
+              <thead><tr><th>Live algorithm</th><th>Backend</th><th>Train</th><th>Test</th><th>Metric</th></tr></thead>
+              <tbody><tr><td>{fit.algorithm}</td><td>{fit.backend}</td><td>{fit.trainScore?.toFixed(3) ?? "n/a"}</td><td>{fit.testScore?.toFixed(3) ?? "n/a"}</td><td>{fit.metric}</td></tr></tbody>
             </table>
+          )}
+          {tab === "evaluate" && dataset === "credit" && (
+            <>
+              <p className="fine">Notebook scoreboard, separate from the live run.</p>
+              <table className="data-table">
+                <thead><tr><th>Model</th><th>Train AUC</th><th>Test AUC</th><th>F1</th></tr></thead>
+                <tbody>{NOTEBOOK_BOARD.map((row) => <tr key={row[0]}>{row.map((cell) => <td key={cell}>{cell}</td>)}</tr>)}</tbody>
+              </table>
+            </>
           )}
           {tab === "evaluate" && dataset === "digits" && <p>Notebook accuracy: KNN k=5 · 0.952, forest 200 · 0.955, commonest digit · 0.113.</p>}
           {tab === "evaluate" && dataset === "bank" && <p>Bank Marketing keeps its own euro decision. Live sample AUC is shown in the status line after a fit. The Unit 1 lab remains the full bank booster.</p>}
@@ -308,7 +389,14 @@ export function Unit2Lab() {
             </>
           )}
           {tab === "decide" && dataset === "bank" && <p>{honest || "Fit a live sample to score euro profit at the break-even threshold."}</p>}
-          {tab === "explain" && <p>{fit?.note ?? "Fit a live sample, or open the matching Unit 2 chapter widget."}</p>}
+          {tab === "explain" && <p>{fit ? `${fit.algorithm} · ${fit.backend}. ${fit.note}` : "Fit a live sample, or open the matching Unit 2 chapter widget."}</p>}
+          {neighbors && <p>{neighbors}</p>}
+          {runs.some((run) => run.spec.dataset === dataset) && (
+            <table className="data-table">
+              <thead><tr><th>Saved run</th><th>Algorithm</th><th>Backend</th><th>Dataset</th><th>Test</th><th>Metric</th><th>Fit ms</th></tr></thead>
+              <tbody>{runs.filter((run) => run.spec.dataset === dataset).slice(0, 8).map((run) => <tr key={run.id}><td>{run.id}</td><td>{run.algorithm}</td><td>{run.backend}</td><td>{run.spec.dataset}</td><td>{run.testScore?.toFixed(3) ?? "n/a"}</td><td>{run.metric}</td><td>{run.fitMs.toFixed(0)}</td></tr>)}</tbody>
+            </table>
+          )}
           {model === "knn" && dataset === "credit" && <p>Notebook prediction cost for 9,000 credit customers: KNN k=201 took 0.516 s. Small k is the complex end.</p>}
           {model === "knn" && dataset === "digits" && <p>Notebook KNN k=5 accuracy is 0.952 on the 2,000-image test split. The live sample is smaller.</p>}
           {honest && tab !== "decide" && <p>{honest}</p>}

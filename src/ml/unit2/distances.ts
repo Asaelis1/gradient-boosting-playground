@@ -1,3 +1,5 @@
+import { fitStandardScaler, transformStandard } from "./scaler";
+
 export function euclidean(a: number[], b: number[]): number {
   let sum = 0;
   for (let i = 0; i < a.length; i++) sum += (a[i] - b[i]) ** 2;
@@ -74,12 +76,10 @@ export function divideByMax(rows: number[][]): number[][] {
 }
 
 export function standardiseRows(rows: number[][]): number[][] {
-  const d = rows[0]?.length ?? 0;
-  const mean = Array(d).fill(0);
-  const sd = Array(d).fill(0);
-  for (const row of rows) for (let j = 0; j < d; j++) mean[j] += row[j];
-  for (let j = 0; j < d; j++) mean[j] /= rows.length || 1;
-  for (const row of rows) for (let j = 0; j < d; j++) sd[j] += (row[j] - mean[j]) ** 2;
-  for (let j = 0; j < d; j++) sd[j] = Math.sqrt(sd[j] / (rows.length || 1)) || 1;
-  return rows.map((row) => row.map((v, j) => (v - mean[j]) / sd[j]));
+  return transformStandard(fitStandardScaler(rows), rows);
+}
+
+export function standardiseTrainThenQuery(train: number[][], query: number[]): { train: number[][]; query: number[] } {
+  const state = fitStandardScaler(train);
+  return { train: transformStandard(state, train), query: transformStandard(state, [query])[0] };
 }

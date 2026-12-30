@@ -13,18 +13,26 @@ export function creditCost(y: ArrayLike<number>, prob: ArrayLike<number>, thresh
   return { cost: fn * costFn + fp * costFp, fn, fp, tn, tp };
 }
 
-export function cheapestThreshold(y: ArrayLike<number>, prob: ArrayLike<number>, costFn: number, costFp: number): { threshold: number; cost: number } {
-  let bestT = 0.02;
-  let best = Infinity;
-  for (let i = 0; i < 200; i++) {
-    const t = 0.02 + (0.95 - 0.02) * (i / 199);
-    const { cost } = creditCost(y, prob, t, costFn, costFp);
-    if (cost < best) {
-      best = cost;
-      bestT = t;
+/** Exact policy search over observed scores, plus approve-all and refuse-all. */
+export function cheapestThreshold(y: ArrayLike<number>, prob: ArrayLike<number>, costFn: number, costFp: number): { threshold: number; cost: number; policy: string } {
+  const scores = Array.from({ length: prob.length }, (_, i) => prob[i]).filter((value) => Number.isFinite(value));
+  const unique = [...new Set(scores)].sort((a, b) => a - b);
+  const candidates: { threshold: number; policy: string }[] = [
+    { threshold: Number.POSITIVE_INFINITY, policy: "approve-all" },
+    { threshold: Number.NEGATIVE_INFINITY, policy: "refuse-all" },
+  ];
+  for (const score of unique) candidates.push({ threshold: score, policy: "score" });
+  let best = { threshold: Number.POSITIVE_INFINITY, cost: Infinity, policy: "approve-all" };
+  for (const candidate of candidates) {
+    const { cost } = creditCost(y, prob, candidate.threshold, costFn, costFp);
+    if (cost < best.cost || (cost === best.cost && candidate.policy === "approve-all")) {
+      best = { threshold: candidate.threshold, cost, policy: candidate.policy };
     }
   }
-  return { threshold: bestT, cost: best };
+  if (!Number.isFinite(best.threshold)) {
+    best.threshold = best.policy === "refuse-all" ? 0 : 1;
+  }
+  return best;
 }
 
 export function nt(amount: number): string {

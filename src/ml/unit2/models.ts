@@ -1,4 +1,5 @@
 import { rocAuc } from "../metrics";
+import { fitStandardScaler, transformStandard } from "./scaler";
 
 export interface FitResult {
   name: string;
@@ -6,14 +7,35 @@ export interface FitResult {
   testScore: number | null;
   predict: (rows: number[][]) => number[];
   note: string;
+  algorithm: string;
+  backend: string;
+  metric: "auc" | "accuracy";
 }
 
-function gini(y: number[], idx: number[]): number {
-  if (!idx.length) return 0;
-  let pos = 0;
-  for (const i of idx) pos += y[i];
-  const p = pos / idx.length;
-  return 1 - p * p - (1 - p) * (1 - p);
+function classCount(y: number[]): number {
+  let max = 1;
+  for (const label of y) if (label > max) max = label;
+  return max + 1;
+}
+
+function impurity(y: number[], idx: number[], weights: number[] | undefined, classes: number): { impurity: number; mass: number; prob: number; label: number } {
+  const counts = Array(classes).fill(0);
+  let mass = 0;
+  for (const i of idx) {
+    const w = weights ? weights[i] : 1;
+    counts[y[i]] = (counts[y[i]] ?? 0) + w;
+    mass += w;
+  }
+  if (!mass) return { impurity: 0, mass: 0, prob: 0, label: 0 };
+  let sumSq = 0;
+  let label = 0;
+  for (let c = 0; c < classes; c++) {
+    const p = counts[c] / mass;
+    sumSq += p * p;
+    if (counts[c] > counts[label]) label = c;
+  }
+  const prob = classes <= 2 ? counts[1] / mass : label;
+  return { impurity: 1 - sumSq, mass, prob, label };
 }
 
 interface Node {
@@ -22,13 +44,14 @@ interface Node {
   left?: Node;
   right?: Node;
   prob: number;
+  label: number;
 }
 
-function buildTree(x: number[][], y: number[], idx: number[], depth: number, maxDepth: number, maxFeatures: number, rand: () => number): Node {
-  let pos = 0;
-  for (const i of idx) pos += y[i];
-  const prob = idx.length ? pos / idx.length : 0;
-  if (depth >= maxDepth || idx.length < 4 || prob === 0 || prob === 1) return { feature: -1, threshold: 0, prob };
+function buildTree(x: number[][], y: number[], idx: number[], depth: number, maxDepth: number, maxFeatures: number, rand: () => number, weights?: number[], classes = 2): Node {
+  const parentStats = impurity(y, idx, weights, classes);
+  const leaf = { feature: -1, threshold: 0, prob: parentStats.prob, label: parentStats.label };
+  const pure = parentStats.impurity <= 1e-12;
+  if (depth >= maxDepth || idx.length < 4 || pure) return leaf;
   const features = x[0].map((_, j) => j);
   for (let i = features.length - 1; i > 0; i--) {
     const j = Math.floor(rand() * (i + 1));
@@ -38,17 +61,19 @@ function buildTree(x: number[][], y: number[], idx: number[], depth: number, max
   let bestGain = 0;
   let bestFeature = -1;
   let bestThreshold = 0;
-  const parent = gini(y, idx);
+  const parent = parentStats.impurity;
   for (const feature of chosen) {
     const values = idx.map((i) => x[i][feature]).sort((a, b) => a - b);
-    const step = Math.max(1, Math.floor(values.length / 12));
+    const step = maxDepth <= 1 ? 1 : Math.max(1, Math.floor(values.length / 12));
     for (let k = step; k < values.length; k += step) {
       const threshold = (values[k - 1] + values[k]) / 2;
       const left: number[] = [];
       const right: number[] = [];
       for (const i of idx) (x[i][feature] <= threshold ? left : right).push(i);
       if (!left.length || !right.length) continue;
-      const gain = parent - (left.length * gini(y, left) + right.length * gini(y, right)) / idx.length;
+      const leftStats = impurity(y, left, weights, classes);
+      const rightStats = impurity(y, right, weights, classes);
+      const gain = parent - (leftStats.mass * leftStats.impurity + rightStats.mass * rightStats.impurity) / parentStats.mass;
       if (gain > bestGain) {
         bestGain = gain;
         bestFeature = feature;
@@ -56,25 +81,30 @@ function buildTree(x: number[][], y: number[], idx: number[], depth: number, max
       }
     }
   }
-  if (bestFeature < 0) return { feature: -1, threshold: 0, prob };
+  if (bestFeature < 0) return leaf;
   const leftIdx: number[] = [];
   const rightIdx: number[] = [];
   for (const i of idx) (x[i][bestFeature] <= bestThreshold ? leftIdx : rightIdx).push(i);
   return {
     feature: bestFeature,
     threshold: bestThreshold,
-    prob,
-    left: buildTree(x, y, leftIdx, depth + 1, maxDepth, maxFeatures, rand),
-    right: buildTree(x, y, rightIdx, depth + 1, maxDepth, maxFeatures, rand),
+    prob: parentStats.prob,
+    label: parentStats.label,
+    left: buildTree(x, y, leftIdx, depth + 1, maxDepth, maxFeatures, rand, weights, classes),
+    right: buildTree(x, y, rightIdx, depth + 1, maxDepth, maxFeatures, rand, weights, classes),
   };
 }
 
-function treeProb(node: Node, row: number[]): number {
+function treeLeaf(node: Node, row: number[]): Node {
   let current = node;
   while (current.feature >= 0 && current.left && current.right) {
     current = row[current.feature] <= current.threshold ? current.left : current.right;
   }
-  return current.prob;
+  return current;
+}
+
+function treeProb(node: Node, row: number[]): number {
+  return treeLeaf(node, row).prob;
 }
 
 function rng(seed: number): () => number {
@@ -106,19 +136,17 @@ export function fitDummy(yTrain: number[], yTest: number[], multiclass: boolean)
     testScore: score(yTest, yTest.map(() => (multiclass ? best : 0)), multiclass),
     predict,
     note: "most_frequent. Binary AUC is 0.5 because every score is equal.",
+    algorithm: "majority baseline",
+    backend: "TypeScript",
+    metric: multiclass ? "accuracy" : "auc",
   };
 }
 
 export function fitLogistic(xTrain: number[][], yTrain: number[], xTest: number[][], yTest: number[], maxIter = 5000): FitResult {
   const d = xTrain[0]?.length ?? 0;
-  const mean = Array(d).fill(0);
-  const sd = Array(d).fill(1);
-  for (const row of xTrain) for (let j = 0; j < d; j++) mean[j] += row[j];
-  for (let j = 0; j < d; j++) mean[j] /= xTrain.length || 1;
-  for (const row of xTrain) for (let j = 0; j < d; j++) sd[j] += (row[j] - mean[j]) ** 2;
-  for (let j = 0; j < d; j++) sd[j] = Math.sqrt(sd[j] / (xTrain.length || 1)) || 1;
-  const scale = (row: number[]) => row.map((v, j) => (v - mean[j]) / sd[j]);
-  const xs = xTrain.map(scale);
+  const scaler = fitStandardScaler(xTrain);
+  const scale = (row: number[]) => transformStandard(scaler, [row])[0];
+  const xs = transformStandard(scaler, xTrain);
   const w = Array(d).fill(0);
   let b = 0;
   const steps = Math.min(maxIter, 400);
@@ -148,20 +176,29 @@ export function fitLogistic(xTrain: number[][], yTrain: number[], xTest: number[
     trainScore: rocAuc(yTrain, predict(xTrain)),
     testScore: rocAuc(yTest, predict(xTest)),
     predict,
-    note: `StandardScaler fitted on training rows. Notebook max_iter 5000; this live fit uses ${steps} gradient steps.`,
+    note: `Population StandardScaler fitted on training rows only. Notebook max_iter 5000; this live fit uses ${steps} gradient steps.`,
+    algorithm: "logistic regression",
+    backend: "TypeScript",
+    metric: "auc",
   };
 }
 
-export function fitTree(xTrain: number[][], yTrain: number[], xTest: number[][], yTest: number[], maxDepth: number, seed = 1): FitResult {
+export function fitTree(xTrain: number[][], yTrain: number[], xTest: number[][], yTest: number[], maxDepth: number, seed = 1, multiclass = false): FitResult {
+  const classes = multiclass ? classCount(yTrain) : 2;
   const idx = xTrain.map((_, i) => i);
-  const tree = buildTree(xTrain, yTrain, idx, 0, maxDepth, xTrain[0]?.length ?? 1, rng(seed));
-  const predict = (rows: number[][]) => rows.map((row) => treeProb(tree, row));
+  const tree = buildTree(xTrain, yTrain, idx, 0, maxDepth, xTrain[0]?.length ?? 1, rng(seed), undefined, classes);
+  const predict = (rows: number[][]) => rows.map((row) => (multiclass ? treeLeaf(tree, row).label : treeProb(tree, row)));
   return {
     name: maxDepth >= 40 ? "Tree, unlimited-style depth" : `Tree, max_depth ${maxDepth}`,
-    trainScore: rocAuc(yTrain, predict(xTrain)),
-    testScore: rocAuc(yTest, predict(xTest)),
+    trainScore: score(yTrain, predict(xTrain), multiclass),
+    testScore: score(yTest, predict(xTest), multiclass),
     predict,
-    note: "Live TypeScript tree on the current sample. Notebook unlimited tree: train AUC 1.000, test AUC 0.598.",
+    note: multiclass
+      ? "Live TypeScript tree with multiclass leaf votes. The score is accuracy."
+      : "Live TypeScript tree on the current sample. Notebook unlimited tree: train AUC 1.000, test AUC 0.598.",
+    algorithm: multiclass ? "multiclass decision tree" : "decision tree",
+    backend: "TypeScript",
+    metric: multiclass ? "accuracy" : "auc",
   };
 }
 
@@ -179,81 +216,162 @@ export function fitForest(
   maxFeatures: number,
   seed = 1,
   bagging = false,
+  multiclass = false,
 ): FitResult {
   const rand = rng(seed);
+  const classes = multiclass ? classCount(yTrain) : 2;
   const forest: Node[] = [];
   for (let t = 0; t < trees; t++) {
     const sample = bootstrap(xTrain.length, rand);
     const xs = sample.map((i) => xTrain[i]);
     const ys = sample.map((i) => yTrain[i]);
-    forest.push(buildTree(xs, ys, xs.map((_, i) => i), 0, maxDepth, bagging ? (xTrain[0]?.length ?? 1) : maxFeatures, rand));
+    forest.push(buildTree(xs, ys, xs.map((_, i) => i), 0, maxDepth, bagging ? (xTrain[0]?.length ?? 1) : maxFeatures, rand, undefined, classes));
   }
-  const predict = (rows: number[][]) => rows.map((row) => forest.reduce((sum, tree) => sum + treeProb(tree, row), 0) / forest.length);
+  const predict = (rows: number[][]) => rows.map((row) => {
+    if (!multiclass) return forest.reduce((sum, tree) => sum + treeProb(tree, row), 0) / forest.length;
+    const votes = Array(classes).fill(0);
+    for (const tree of forest) votes[treeLeaf(tree, row).label] += 1;
+    let label = 0;
+    for (let c = 1; c < classes; c++) if (votes[c] > votes[label]) label = c;
+    return label;
+  });
   return {
     name: bagging ? `Bagging, ${trees} trees` : `Random forest, ${trees} trees`,
-    trainScore: rocAuc(yTrain, predict(xTrain)),
-    testScore: rocAuc(yTest, predict(xTest)),
+    trainScore: score(yTrain, predict(xTrain), multiclass),
+    testScore: score(yTest, predict(xTest), multiclass),
     predict,
     note: bagging
       ? "Live bagging of bootstrap trees. Notebook 200-tree test AUC 0.758."
-      : `Live forest, max_features ${maxFeatures}. Notebook 300-tree test AUC 0.765, OOB accuracy 0.816.`,
+      : `Live forest, max_features ${maxFeatures}. ${multiclass ? "Multiclass majority vote; score is accuracy." : "Notebook 300-tree test AUC 0.765, OOB accuracy 0.816."}`,
+    algorithm: bagging ? "bagged trees" : "random forest",
+    backend: "TypeScript",
+    metric: multiclass ? "accuracy" : "auc",
+  };
+}
+
+function buildWeightedStump(x: number[][], y: number[], weights: number[]): Node {
+  const n = y.length;
+  const d = x[0]?.length ?? 0;
+  let total = 0;
+  let pos = 0;
+  for (let i = 0; i < n; i++) {
+    total += weights[i];
+    if (y[i] === 1) pos += weights[i];
+  }
+  const parentProb = total ? pos / total : 0;
+  const parentLabel = parentProb >= 0.5 ? 1 : 0;
+  const parentImpurity = 1 - parentProb * parentProb - (1 - parentProb) * (1 - parentProb);
+  let bestGain = 0;
+  let bestFeature = -1;
+  let bestThreshold = 0;
+  for (let feature = 0; feature < d; feature++) {
+    const order = Array.from({ length: n }, (_, i) => i).sort((a, b) => x[a][feature] - x[b][feature] || a - b);
+    let leftMass = 0;
+    let leftPos = 0;
+    for (let k = 0; k < n - 1; k++) {
+      const i = order[k];
+      leftMass += weights[i];
+      if (y[i] === 1) leftPos += weights[i];
+      if (x[order[k]][feature] === x[order[k + 1]][feature]) continue;
+      const rightMass = total - leftMass;
+      if (leftMass <= 0 || rightMass <= 0) continue;
+      const leftProb = leftPos / leftMass;
+      const rightProb = (pos - leftPos) / rightMass;
+      const leftImp = 1 - leftProb * leftProb - (1 - leftProb) * (1 - leftProb);
+      const rightImp = 1 - rightProb * rightProb - (1 - rightProb) * (1 - rightProb);
+      const gain = parentImpurity - (leftMass * leftImp + rightMass * rightImp) / total;
+      if (gain > bestGain) {
+        bestGain = gain;
+        bestFeature = feature;
+        bestThreshold = (x[order[k]][feature] + x[order[k + 1]][feature]) / 2;
+      }
+    }
+  }
+  if (bestFeature < 0) return { feature: -1, threshold: 0, prob: parentProb, label: parentLabel };
+  let leftMass = 0;
+  let leftPos = 0;
+  let rightMass = 0;
+  let rightPos = 0;
+  for (let i = 0; i < n; i++) {
+    if (x[i][bestFeature] <= bestThreshold) {
+      leftMass += weights[i];
+      if (y[i] === 1) leftPos += weights[i];
+    } else {
+      rightMass += weights[i];
+      if (y[i] === 1) rightPos += weights[i];
+    }
+  }
+  const leftProb = leftMass ? leftPos / leftMass : 0;
+  const rightProb = rightMass ? rightPos / rightMass : 0;
+  return {
+    feature: bestFeature,
+    threshold: bestThreshold,
+    prob: parentProb,
+    label: parentLabel,
+    left: { feature: -1, threshold: 0, prob: leftProb, label: leftProb >= 0.5 ? 1 : 0 },
+    right: { feature: -1, threshold: 0, prob: rightProb, label: rightProb >= 0.5 ? 1 : 0 },
   };
 }
 
 export function fitAdaBoost(xTrain: number[][], yTrain: number[], xTest: number[][], yTest: number[], rounds: number, seed = 1): FitResult {
-  const rand = rng(seed);
+  void seed;
   const weights = Array(xTrain.length).fill(1 / xTrain.length);
   const stumps: { tree: Node; alpha: number }[] = [];
+  let stopped = "";
   for (let r = 0; r < rounds; r++) {
-    const idx = xTrain.map((_, i) => i);
-    const tree = buildTree(xTrain, yTrain, idx, 0, 1, xTrain[0]?.length ?? 1, rand);
+    const tree = buildWeightedStump(xTrain, yTrain, weights);
     let err = 0;
     const miss: boolean[] = [];
     for (let i = 0; i < xTrain.length; i++) {
-      const pred = treeProb(tree, xTrain[i]) >= 0.5 ? 1 : 0;
+      const pred = treeLeaf(tree, xTrain[i]).label;
       const wrong = pred !== yTrain[i];
       miss.push(wrong);
       if (wrong) err += weights[i];
     }
-    err = Math.min(0.499, Math.max(1e-6, err));
-    const alpha = 0.5 * Math.log((1 - err) / err);
+    if (err <= 1e-12) {
+      stumps.push({ tree, alpha: 1 });
+      stopped = "perfect stump";
+      break;
+    }
+    if (err >= 0.5) {
+      stopped = "stump no better than chance";
+      break;
+    }
+    const alpha = Math.log((1 - err) / err);
     stumps.push({ tree, alpha });
     let sum = 0;
     for (let i = 0; i < weights.length; i++) {
-      weights[i] *= Math.exp(miss[i] ? alpha : -alpha);
+      // sklearn SAMME: only misclassified rows are multiplied by exp(alpha), then renormalise.
+      if (miss[i]) weights[i] *= Math.exp(alpha);
       sum += weights[i];
     }
-    for (let i = 0; i < weights.length; i++) weights[i] /= sum;
+    for (let i = 0; i < weights.length; i++) weights[i] /= sum || 1;
   }
   const predict = (rows: number[][]) => rows.map((row) => {
+    if (!stumps.length) return 0.5;
     let vote = 0;
     let total = 0;
     for (const stump of stumps) {
-      vote += stump.alpha * (treeProb(stump.tree, row) >= 0.5 ? 1 : -1);
-      total += stump.alpha;
+      vote += stump.alpha * (treeLeaf(stump.tree, row).label === 1 ? 1 : -1);
+      total += Math.abs(stump.alpha);
     }
     return 1 / (1 + Math.exp(-2 * vote / (total || 1)));
   });
   return {
-    name: `AdaBoost, ${rounds} stumps`,
+    name: `AdaBoost SAMME, ${stumps.length} stumps`,
     trainScore: rocAuc(yTrain, predict(xTrain)),
     testScore: rocAuc(yTest, predict(xTest)),
     predict,
-    note: "Live stumps, learning rate 1.0. Notebook 200-stump test AUC 0.773. First notebook stump: PAY_1 <= 1.5.",
+    note: `Binary SAMME, learning rate 1.0. Each stump is fit with the current sample weights. ${stopped ? `Stopped early: ${stopped}.` : ""} Notebook 200-stump test AUC 0.773.`,
+    algorithm: "AdaBoost SAMME",
+    backend: "TypeScript",
+    metric: "auc",
   };
 }
 
 export function fitKnn(xTrain: number[][], yTrain: number[], xTest: number[][], yTest: number[], k: number, scaled: boolean, multiclass: boolean): FitResult {
-  const d = xTrain[0]?.length ?? 0;
-  const mean = Array(d).fill(0);
-  const sd = Array(d).fill(1);
-  if (scaled) {
-    for (const row of xTrain) for (let j = 0; j < d; j++) mean[j] += row[j];
-    for (let j = 0; j < d; j++) mean[j] /= xTrain.length || 1;
-    for (const row of xTrain) for (let j = 0; j < d; j++) sd[j] += (row[j] - mean[j]) ** 2;
-    for (let j = 0; j < d; j++) sd[j] = Math.sqrt(sd[j] / (xTrain.length || 1)) || 1;
-  }
-  const prep = (row: number[]) => (scaled ? row.map((v, j) => (v - mean[j]) / sd[j]) : row);
+  const scaler = scaled ? fitStandardScaler(xTrain) : null;
+  const prep = (row: number[]) => (scaler ? transformStandard(scaler, [row])[0] : row);
   const stored = xTrain.map(prep);
   const predict = (rows: number[][]) => rows.map((row) => {
     const q = prep(row);
@@ -281,7 +399,10 @@ export function fitKnn(xTrain: number[][], yTrain: number[], xTest: number[][], 
     trainScore: score(yTrain, predict(xTrain), multiclass),
     testScore: score(yTest, predict(xTest), multiclass),
     predict,
-    note: "Live KNN. Notebook credit: unscaled k=15 test AUC 0.648, scaled 0.738. Digits k=5 accuracy 0.952.",
+    note: `Live KNN, requested k=${k}, effective k=${Math.min(k, xTrain.length)}. Scaler fitted on training rows only. Notebook credit: unscaled k=15 test AUC 0.648, scaled 0.738. Digits k=5 accuracy 0.952.`,
+    algorithm: scaled ? "KNN, standardised Euclidean" : "KNN, raw Euclidean",
+    backend: "TypeScript",
+    metric: multiclass ? "accuracy" : "auc",
   };
 }
 
@@ -385,18 +506,21 @@ export function fitStacking(xTrain: number[][], yTrain: number[], xTest: number[
     trainScore: rocAuc(yTrain, meta.predict(oof)),
     testScore: rocAuc(yTest, predict(xTest)),
     predict,
-    note: "Live sample stacking with 5-fold out-of-fold probabilities and a logistic meta-model. Each training row is scored by base models that did not train on it. The depth-3 tree stands in for XGBoost. Notebook stacking test AUC is 0.782.",
+    note: "Live sample stacking with 5-fold out-of-fold probabilities and a logistic meta-model. Members are a forest, a depth-3 tree, logistic regression, and KNN k=51. This is not the notebook RF/XGBoost/LR/KNN stack. Notebook stacking test AUC is 0.782.",
+    algorithm: "OOF stacking: forest + depth-3 tree + logistic + KNN",
+    backend: "TypeScript",
+    metric: "auc",
   };
 }
 
-export function chooseKByCv(x: number[][], y: number[], ks: number[], folds = 5): { k: number; cvAuc: number; rows: { k: number; cvAuc: number }[] } {
+export function chooseKByCv(x: number[][], y: number[], ks: number[], folds = 5, scaled = true): { k: number; cvAuc: number; rows: { k: number; cvAuc: number }[] } {
   const ids = foldIds(y, folds, 1);
   const rows = ks.map((k) => {
     const scores: number[] = [];
     for (let fold = 0; fold < folds; fold++) {
       const trainIdx = ids.map((id, i) => (id === fold ? -1 : i)).filter((i) => i >= 0);
       const valIdx = ids.map((id, i) => (id === fold ? i : -1)).filter((i) => i >= 0);
-      const fit = fitKnn(trainIdx.map((i) => x[i]), trainIdx.map((i) => y[i]), valIdx.map((i) => x[i]), valIdx.map((i) => y[i]), Math.min(k, trainIdx.length), true, false);
+      const fit = fitKnn(trainIdx.map((i) => x[i]), trainIdx.map((i) => y[i]), valIdx.map((i) => x[i]), valIdx.map((i) => y[i]), Math.min(k, trainIdx.length), scaled, false);
       if (fit.testScore !== null) scores.push(fit.testScore);
     }
     return { k, cvAuc: scores.reduce((sum, value) => sum + value, 0) / (scores.length || 1) };
