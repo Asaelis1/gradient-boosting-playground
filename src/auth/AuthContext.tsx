@@ -23,6 +23,7 @@ interface AuthValue {
   markChapter: (id: string, checkpoint?: CheckpointAnswer) => void;
   saveExercise: (id: string, answer: CheckpointAnswer) => void;
   savePreset: (preset: SavedPreset) => void;
+  saveNotice: string | null;
 }
 
 const AuthContext = createContext<AuthValue | null>(null);
@@ -31,6 +32,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [account, setAccount] = useState<Account | null>(null);
   const [progress, setProgress] = useState<ProgressState>(() => loadLocalProgress());
   const [ready, setReady] = useState(false);
+  const [saveNotice, setSaveNotice] = useState<string | null>(null);
   const progressRef = useRef(progress);
   const accountRef = useRef(account);
   progressRef.current = progress;
@@ -54,8 +56,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const next = update(progressRef.current);
     progressRef.current = next;
     setProgress(next);
-    if (accountRef.current) void saveRemoteProgress(next);
-    else saveLocalProgress(next);
+    if (accountRef.current) {
+      void saveRemoteProgress(next).then(() => setSaveNotice(null)).catch((error: unknown) => {
+        setSaveNotice(error instanceof Error ? error.message : "Progress could not be saved.");
+      });
+    } else saveLocalProgress(next);
   };
 
   const value = useMemo<AuthValue>(
@@ -63,6 +68,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       account,
       progress,
       ready,
+      saveNotice,
       signUp: async (name, email, password) => {
         const next = await signUp(name, email, password, loadLocalProgress());
         setAccount(next.account);
@@ -91,10 +97,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         persist((prev) => ({ ...prev, exercises: { ...prev.exercises, [id]: answer } }));
       },
       savePreset: (preset) => {
-        persist((prev) => ({ ...prev, presets: [preset, ...prev.presets.filter((p) => p.id !== preset.id)] }));
+        persist((prev) => ({ ...prev, presets: [preset, ...prev.presets.filter((p) => p.id !== preset.id)].slice(0, 40) }));
       },
     }),
-    [account, progress, ready],
+    [account, progress, ready, saveNotice],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

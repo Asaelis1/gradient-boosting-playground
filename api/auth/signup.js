@@ -1,6 +1,7 @@
 import { createHash, randomBytes, scrypt as scryptCb } from "node:crypto";
 import { promisify } from "node:util";
 import pg from "pg";
+import { bucketKey, capProgress, clientAddress, takeLimit, tooMany } from "../rate-limit.js";
 
 const scrypt = promisify(scryptCb);
 
@@ -43,20 +44,23 @@ function mergeProgress(incoming) {
   };
 }
 
+
 export async function POST(request) {
   try {
     if (!sameOrigin(request)) return json({ error: "Forbidden" }, 403);
     const url = process.env.DATABASE_URL?.trim() ?? "";
     if (!url) return json({ error: "DATABASE_URL is not set" }, 500);
-    const body = await request.json().catch(() => ({}));
-    const name = String(body.name ?? "").trim();
-    const email = String(body.email ?? "").trim().toLowerCase();
-    const password = String(body.password ?? "");
-    if (!name || !email || password.length < 8) {
-      return json({ error: "Enter a name, an email, and a password of at least 8 characters." }, 400);
-    }
     const pool = new pg.Pool({ connectionString: url, max: 1 });
     try {
+      const allowed = await takeLimit(pool, bucketKey("signup-ip", clientAddress(request)), 5, 60 * 60 * 1000);
+      if (!allowed) return tooMany();
+      const body = await request.json().catch(() => ({}));
+      const name = String(body.name ?? "").trim();
+      const email = String(body.email ?? "").trim().toLowerCase();
+      const password = String(body.password ?? "");
+      if (!name || !email || password.length < 8) {
+        return json({ error: "Enter a name, an email, and a password of at least 8 characters." }, 400);
+      }
       const existing = await pool.query("select id from students where email = $1", [email]);
       if (existing.rows.length) return json({ error: "An account with that email already exists. Sign in instead." }, 409);
       const id = randomBytes(16).toString("hex");
@@ -66,7 +70,7 @@ export async function POST(request) {
         email,
         await hashPassword(password),
       ]);
-      const progress = mergeProgress(body.progress);
+      const progress = capProgress(body.progress);
       await pool.query(
         `insert into student_progress (student_id, payload, updated_at) values ($1, $2::jsonb, now())`,
         [id, JSON.stringify(progress)],

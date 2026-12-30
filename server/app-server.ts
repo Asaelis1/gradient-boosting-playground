@@ -9,6 +9,7 @@ import {
   handleSignout,
   handleSignup,
 } from "../src/server/auth";
+import { GET as assessGet, POST as assessPost } from "../api/agent/assess.js";
 
 const root = join(process.cwd(), "dist");
 const port = Number(process.env.PORT ?? 4173);
@@ -18,6 +19,7 @@ const types: Record<string, string> = {
   ".js": "text/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8",
   ".json": "application/json",
+  ".gz": "application/gzip",
   ".svg": "image/svg+xml",
   ".jpg": "image/jpeg",
   ".woff": "font/woff",
@@ -55,6 +57,8 @@ async function routeApi(req: IncomingMessage, res: ServerResponse): Promise<bool
   else if (path === "/api/auth/session" && req.method === "GET") response = await handleSession(request);
   else if (path === "/api/progress" && req.method === "GET") response = await handleProgressGet(request);
   else if (path === "/api/progress" && req.method === "PUT") response = await handleProgressPut(request);
+  else if (path === "/api/agent/assess" && req.method === "POST") response = await assessPost(request);
+  else if (path === "/api/agent/assess" && req.method === "GET") response = await assessGet();
   if (!response) return false;
   await writeResponse(res, response);
   return true;

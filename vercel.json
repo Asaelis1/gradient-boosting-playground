@@ -7,6 +7,8 @@
     { "source": "/reproducibility", "destination": "/index.html" },
     { "source": "/glossary", "destination": "/index.html" },
     { "source": "/sign-in", "destination": "/index.html" },
-    { "source": "/sign-up", "destination": "/index.html" }
+    { "source": "/sign-up", "destination": "/index.html" },
+    { "source": "/ensembles", "destination": "/index.html" },
+    { "source": "/ensembles/:path*", "destination": "/index.html" }
   ]
 }

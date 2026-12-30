@@ -1,4 +1,5 @@
 import { Link, useSearchParams } from "react-router-dom";
+import { Unit2Lab } from "./Unit2Lab";
 import { useEffect, useMemo, useState } from "react";
 import { BaselinesPanel } from "../components/BaselinesPanel";
 import { CalibrationChart } from "../components/CalibrationChart";
@@ -28,6 +29,14 @@ const TABS: { id: LabTab; label: string; chapter: string; href: string }[] = [
 ];
 
 export function LabPage() {
+  const [params] = useSearchParams();
+  const dataset = params.get("dataset");
+  const model = params.get("model");
+  if (dataset === "credit" || dataset === "digits" || (dataset === "bank" && model && model !== "gbdt")) return <Unit2Lab />;
+  return <BankLabPage />;
+}
+
+function BankLabPage() {
   const lab = useLab<any>();
   const { savePreset } = useAuth();
   const [params, setParams] = useSearchParams();
@@ -95,6 +104,15 @@ export function LabPage() {
   return (
     <div className="lab-shell">
       <div className="lab-status">
+        <label className="stack">Dataset
+          <select value="bank" onChange={(e) => {
+            if (e.target.value !== "bank") window.location.assign(`/lab?dataset=${e.target.value}&model=rf&tab=train`);
+          }}>
+            <option value="bank">Bank Marketing</option>
+            <option value="credit">Credit default</option>
+            <option value="digits">Digits</option>
+          </select>
+        </label>
         <button className="btn play" onClick={lab.togglePlay} disabled={!lab.ready || lab.metrics.trees >= MAX_TREES}>
           {lab.playing ? "Pause" : lab.metrics.trees === 0 ? "Play" : "Resume"}
         </button>

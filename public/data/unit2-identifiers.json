@@ -1,0 +1,11 @@
+{
+  "label": "SHA-256 of shipped Unit 2 data and model artifacts",
+  "artifacts": {
+    "credit-default.json": "a65a89d9d48ac9a233703d6afbf142f44cbbedcb2464bd54386160bf721f8674",
+    "unit2-curves.json": "30d16d06c88e3e1b7351f09b5568a73518ea3a3c6f94b04e1db642c8ddae0721",
+    "unit2-tool-model.json": "80b712ee58329251ab3b7cbfa8091342786b1a9deca750abebc2933b32c7d5a5",
+    "unit2-cv-k.json": "021ff12f930d662b6464d79c6692fd7af0d0eb7021629da0a80bfea75826422d",
+    "bank-catboost.json": "68d11a73b2cab75983177b68b86075c4ae4a53c634989572bf6942bd4378b691",
+    "xgboost-pyodide.json": "92c01ac25e4ea2632475c5399e3eaab4c0106a233cfc60dab1d11655c6db4d0f"
+  }
+}
