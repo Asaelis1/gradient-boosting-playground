@@ -1,0 +1,12 @@
+{
+  "rewrites": [
+    { "source": "/lab", "destination": "/index.html" },
+    { "source": "/learn/:path*", "destination": "/index.html" },
+    { "source": "/exercises", "destination": "/index.html" },
+    { "source": "/exercises/:path*", "destination": "/index.html" },
+    { "source": "/reproducibility", "destination": "/index.html" },
+    { "source": "/glossary", "destination": "/index.html" },
+    { "source": "/sign-in", "destination": "/index.html" },
+    { "source": "/sign-up", "destination": "/index.html" }
+  ]
+}

@@ -143,6 +143,14 @@ async function readBody(request: Request): Promise<Record<string, unknown>> {
 }
 
 export async function handleSignup(request: Request): Promise<Response> {
+  try {
+    return await signup(request);
+  } catch (error) {
+    return json({ error: error instanceof Error ? error.message : "Sign-up failed" }, 500);
+  }
+}
+
+async function signup(request: Request): Promise<Response> {
   if (!sameOrigin(request)) return json({ error: "Forbidden" }, 403);
   const body = await readBody(request);
   const name = String(body.name ?? "").trim();
@@ -165,6 +173,14 @@ export async function handleSignup(request: Request): Promise<Response> {
 }
 
 export async function handleSignin(request: Request): Promise<Response> {
+  try {
+    return await signin(request);
+  } catch (error) {
+    return json({ error: error instanceof Error ? error.message : "Sign-in failed" }, 500);
+  }
+}
+
+async function signin(request: Request): Promise<Response> {
   if (!sameOrigin(request)) return json({ error: "Forbidden" }, 403);
   const body = await readBody(request);
   const email = String(body.email ?? "").trim().toLowerCase();
@@ -195,9 +211,13 @@ export async function handleSignout(request: Request): Promise<Response> {
 }
 
 export async function handleSession(request: Request): Promise<Response> {
-  const account = await accountFromRequest(request);
-  if (!account) return json({ account: null, progress: null });
-  return json({ account, progress: await readProgress(account.id) });
+  try {
+    const account = await accountFromRequest(request);
+    if (!account) return json({ account: null, progress: null });
+    return json({ account, progress: await readProgress(account.id) });
+  } catch (error) {
+    return json({ error: error instanceof Error ? error.message : "Session check failed" }, 500);
+  }
 }
 
 export async function handleProgressGet(request: Request): Promise<Response> {

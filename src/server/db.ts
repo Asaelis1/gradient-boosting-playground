@@ -1,10 +1,16 @@
 import { readdir, readFile } from "node:fs/promises";
-import { PGlite } from "@electric-sql/pglite";
 import pg from "pg";
+
+type LocalDb = {
+  exec: (sql: string) => Promise<unknown>;
+  query: <T>(sql: string, params?: unknown[]) => Promise<{ rows: T[] }>;
+  transaction: <T>(fn: (tx: LocalDb) => Promise<T>) => Promise<T>;
+  close: () => Promise<void>;
+};
 
 const databaseUrl = process.env.DATABASE_URL?.trim() ?? "";
 const published = (process.env.CURSOR_APP_ID?.trim() ?? "") !== "";
-const cache = globalThis as unknown as { dbPool?: pg.Pool; dbLocal?: Promise<PGlite> };
+const cache = globalThis as unknown as { dbPool?: pg.Pool; dbLocal?: Promise<LocalDb> };
 
 export async function sql<T = Record<string, unknown>>(text: string, params: unknown[] = []): Promise<T[]> {
   if (databaseUrl !== "") {
@@ -23,8 +29,11 @@ export async function sql<T = Record<string, unknown>>(text: string, params: unk
   return (await (await cache.dbLocal).query<T>(text, params)).rows;
 }
 
-async function startLocal(): Promise<PGlite> {
-  const db = new PGlite(process.env.NODE_ENV === "production" ? undefined : ".pglite");
+async function startLocal(): Promise<LocalDb> {
+  // Load PGlite only for local runs. A published function with DATABASE_URL
+  // must not import the WASM bundle, which can crash the serverless runtime.
+  const { PGlite } = await import("@electric-sql/pglite");
+  const db = new PGlite(process.env.NODE_ENV === "production" ? undefined : ".pglite") as unknown as LocalDb;
   try {
     await db.exec("create table if not exists schema_migrations (name text primary key)");
     const done = new Set((await db.query<{ name: string }>("select name from schema_migrations")).rows.map((r) => r.name));
