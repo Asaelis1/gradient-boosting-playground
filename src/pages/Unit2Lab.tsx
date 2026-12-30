@@ -8,7 +8,7 @@ import { encodeTable } from "../ml/features";
 import { loadCredit, sampleIndices } from "../ml/unit2/credit";
 import { loadMnist } from "../ml/unit2/digits";
 import { stratifiedSplit } from "../ml/unit2/live";
-import { bankProfit, fitAdaBoost, fitDummy, fitForest, fitKnn, fitLogistic, fitTree, type FitResult } from "../ml/unit2/models";
+import { bankProfit, chooseKByCv, fitAdaBoost, fitDummy, fitForest, fitKnn, fitLogistic, fitStacking, fitTree, type FitResult } from "../ml/unit2/models";
 import { fitPyodideXgb } from "../ml/unit2/pyodideXgb";
 import { creditCost, nt } from "../ml/unit2/money";
 import { DEFAULT_TOGGLES, type CompactDatasetFile } from "../types";
@@ -36,6 +36,46 @@ interface Table {
 
 function rowsOf(columns: Record<string, number[]>, features: string[], idx: number[]): number[][] {
   return idx.map((i) => features.map((name) => columns[name][i]));
+}
+
+function CvKChoice() {
+  const [text, setText] = useState("Loading the development choice of k…");
+  useEffect(() => {
+    void fetch("/data/unit2-cv-k.json").then((r) => r.json()).then((data) => {
+      setText(`Notebook k=${data.notebookTestK}, chosen on test, test AUC ${data.notebookTestAuc}. Development choice: 5-fold CV on ${data.trainRows} training rows chose k=${data.cvK}, mean CV AUC ${Number(data.cvAuc).toFixed(3)}. Test AUC scored once after that choice: ${Number(data.testAucOnce).toFixed(3)}.`);
+    }).catch(() => setText("The CV choice of k is not available."));
+  }, []);
+  return <p>{text}</p>;
+}
+
+function DevThresholds() {
+  const [rows, setRows] = useState<string[][]>([]);
+  useEffect(() => {
+    void fetch("/data/unit2-curves.json").then((r) => r.json()).then((data) => {
+      setRows(Object.entries(data.honest as Record<string, { devThreshold: number; testCostAtDevThreshold: number }>).map(([name, row]) => [
+        name,
+        row.devThreshold.toFixed(3),
+        Math.round(row.testCostAtDevThreshold).toLocaleString("en-US"),
+      ]));
+    }).catch(() => undefined);
+  }, []);
+  if (!rows.length) return null;
+  return (
+    <table className="data-table">
+      <thead><tr><th>Model</th><th>Development threshold, not chosen on test</th><th>Site rerun test cost NT$</th></tr></thead>
+      <tbody>{rows.map((row) => <tr key={row[0]}>{row.map((cell) => <td key={cell}>{cell}</td>)}</tr>)}</tbody>
+    </table>
+  );
+}
+
+function BankCatboost() {
+  const [text, setText] = useState("Loading the bank CatBoost precompute…");
+  useEffect(() => {
+    void fetch("/data/bank-catboost.json").then((r) => r.json()).then((data) => {
+      setText(`${data.label} Best iteration ${data.bestIteration}. Train AUC ${Number(data.trainAuc).toFixed(3)}, test AUC ${Number(data.testAuc).toFixed(3)}.`);
+    }).catch(() => setText("Bank CatBoost precompute is not available."));
+  }, []);
+  return <p>{text}</p>;
 }
 
 export function Unit2Lab() {
@@ -130,21 +170,14 @@ export function Unit2Lab() {
       else if (model === "adaboost") result = fitAdaBoost(xTrain, yTrain, xTest, yTest, rounds);
       else if (model === "knn") result = fitKnn(xTrain, yTrain, xTest, yTest, k, scaled, table.multiclass);
       else if (model === "stacking") {
-        const forest = fitForest(xTrain, yTrain, xTest, yTest, Math.min(trees, 20), depth, sqrt, 1, false);
-        const knn = fitKnn(xTrain, yTrain, xTest, yTest, 51, true, false);
-        const logit = fitLogistic(xTrain, yTrain, xTest, yTest);
-        const predict = (rows: number[][]) => rows.map((_, i) => 0.5 * forest.predict(rows)[i] + 0.3 * knn.predict(rows)[i] + 0.2 * logit.predict(rows)[i]);
-        result = {
-          name: "Live stack average, not the notebook meta-model",
-          trainScore: forest.trainScore,
-          testScore: forest.testScore,
-          predict,
-          note: "Notebook stacking uses 5-fold out-of-fold probabilities and a logistic meta-model. This live average is a sample demo and is labelled as such.",
-        };
+        result = table.multiclass
+          ? fitForest(xTrain, yTrain, xTest, yTest, 15, 8, sqrt, 1, false)
+          : fitStacking(xTrain, yTrain, xTest, yTest, 5);
+        if (table.multiclass) result.note = "Digits stacking is not the notebook method. This live forest is labelled as a sample fit.";
       } else if (model === "xgboost" || model === "catboost" || model === "gbdt") {
         result = fitTree(xTrain, yTrain, xTest, yTest, 3);
         result.note = model === "catboost"
-          ? "CatBoost is precomputed on credit only. This live tree is not CatBoost."
+          ? "CatBoost cannot run live. Credit uses the notebook precompute. Bank Marketing uses the site CatBoost precompute."
           : model === "xgboost"
             ? "Notebook XGBoost curves are precomputed. This live depth-3 tree is not XGBoost."
             : "Unit 1 GBDT runs in the bank lab. This live tree is only a sample stand-in.";
@@ -158,7 +191,8 @@ export function Unit2Lab() {
       const metric = table.multiclass ? "accuracy" : "AUC";
       setStatus(`Live sample · ${dataset} · train ${result.trainScore?.toFixed(3) ?? "n/a"} ${metric} · test ${result.testScore?.toFixed(3) ?? "n/a"} ${metric}. Notebook rows stay separate.`);
       if (dataset === "credit" && model === "knn") {
-        setHonest(`Notebook k=201, chosen on test, test AUC 0.754. Live sample k=${k}. A development choice must use training folds, not this test score.`);
+        const cv = chooseKByCv(xTrain, yTrain, [1, 3, 5, 11, 21, 51, 101], 5);
+        setHonest(`Notebook k=201, chosen on test, test AUC 0.754. Live 5-fold CV on this sample's training rows chose k=${cv.k}, mean CV AUC ${cv.cvAuc.toFixed(3)}. The precomputed training-half CV choice is shown beside the notebook value.`);
       }
       if (dataset === "bank" && !table.multiclass) {
         const profit = bankProfit(yTest, result.predict(xTest), 8 / 60);
@@ -228,7 +262,9 @@ export function Unit2Lab() {
             </>
           )}
           {model === "gbdt" && dataset === "bank" && <p><Link to="/lab?tab=train">Open the Unit 1 bank lab</Link></p>}
-          {model === "catboost" && dataset !== "credit" && <p>CatBoost is precomputed for credit only. Other datasets do not ship a CatBoost fit.</p>}
+          {model === "catboost" && dataset === "bank" && <BankCatboost />}
+          {model === "catboost" && dataset === "digits" && <p>CatBoost is not precomputed for digits. Digits stay on KNN and the forest.</p>}
+          {model === "knn" && dataset === "credit" && <CvKChoice />}
           <button className="btn play" onClick={run} disabled={busy}>{busy ? "Fitting…" : "Fit live sample"}</button>
         </aside>
         <div className="lab-main">
@@ -268,6 +304,7 @@ export function Unit2Lab() {
                 <thead><tr><th>Model</th><th>Notebook threshold, chosen on test</th><th>Cost</th><th>Cost at 0.5</th></tr></thead>
                 <tbody>{MONEY_ROWS.map((row) => <tr key={row[0]}>{row.map((cell) => <td key={cell}>{cell}</td>)}</tr>)}</tbody>
               </table>
+              <DevThresholds />
             </>
           )}
           {tab === "decide" && dataset === "bank" && <p>{honest || "Fit a live sample to score euro profit at the break-even threshold."}</p>}

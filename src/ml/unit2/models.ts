@@ -285,6 +285,126 @@ export function fitKnn(xTrain: number[][], yTrain: number[], xTest: number[][], 
   };
 }
 
+export interface StackFit extends FitResult {
+  method: "oof-logistic";
+  folds: number;
+  baseModels: string[];
+  metaCoef: number[];
+  oof: number[][];
+}
+
+function foldIds(y: number[], folds: number, seed: number): number[] {
+  const ids = Array(y.length).fill(0);
+  const groups = new Map<number, number[]>();
+  y.forEach((label, i) => {
+    const list = groups.get(label) ?? [];
+    list.push(i);
+    groups.set(label, list);
+  });
+  const rand = rng(seed);
+  for (const list of groups.values()) {
+    for (let i = list.length - 1; i > 0; i--) {
+      const j = Math.floor(rand() * (i + 1));
+      [list[i], list[j]] = [list[j], list[i]];
+    }
+    list.forEach((row, i) => {
+      ids[row] = i % folds;
+    });
+  }
+  return ids;
+}
+
+function fitMeta(features: number[][], y: number[]): { coef: number[]; intercept: number; predict: (rows: number[][]) => number[] } {
+  const d = features[0]?.length ?? 0;
+  const coef = Array(d).fill(0);
+  let intercept = 0;
+  for (let step = 0; step < 400; step++) {
+    const grad = Array(d).fill(0);
+    let gb = 0;
+    for (let i = 0; i < features.length; i++) {
+      let z = intercept;
+      for (let j = 0; j < d; j++) z += coef[j] * features[i][j];
+      const p = 1 / (1 + Math.exp(-Math.max(-20, Math.min(20, z))));
+      const err = p - y[i];
+      gb += err;
+      for (let j = 0; j < d; j++) grad[j] += err * features[i][j];
+    }
+    intercept -= (0.2 * gb) / features.length;
+    for (let j = 0; j < d; j++) coef[j] -= (0.2 * grad[j]) / features.length;
+  }
+  return {
+    coef,
+    intercept,
+    predict: (rows) => rows.map((row) => {
+      let z = intercept;
+      for (let j = 0; j < d; j++) z += coef[j] * row[j];
+      return 1 / (1 + Math.exp(-z));
+    }),
+  };
+}
+
+export function fitStacking(xTrain: number[][], yTrain: number[], xTest: number[][], yTest: number[], folds = 5): StackFit {
+  const ids = foldIds(yTrain, folds, 1);
+  const oof = xTrain.map(() => [0, 0, 0, 0]);
+  const sqrt = Math.max(1, Math.round(Math.sqrt(xTrain[0]?.length ?? 1)));
+  for (let fold = 0; fold < folds; fold++) {
+    const trainIdx = ids.map((id, i) => (id === fold ? -1 : i)).filter((i) => i >= 0);
+    const valIdx = ids.map((id, i) => (id === fold ? i : -1)).filter((i) => i >= 0);
+    const xFit = trainIdx.map((i) => xTrain[i]);
+    const yFit = trainIdx.map((i) => yTrain[i]);
+    const xVal = valIdx.map((i) => xTrain[i]);
+    const yVal = valIdx.map((i) => yTrain[i]);
+    const bases = [
+      fitForest(xFit, yFit, xVal, yVal, 15, 8, sqrt, 1 + fold, false),
+      fitTree(xFit, yFit, xVal, yVal, 3, 1 + fold),
+      fitLogistic(xFit, yFit, xVal, yVal),
+      fitKnn(xFit, yFit, xVal, yVal, Math.min(51, Math.max(1, xFit.length - 1)), true, false),
+    ];
+    valIdx.forEach((row, j) => {
+      oof[row] = bases.map((base) => base.predict([xVal[j]])[0]);
+    });
+  }
+  const meta = fitMeta(oof, yTrain);
+  const refit = [
+    fitForest(xTrain, yTrain, xTest, yTest, 15, 8, sqrt, 1, false),
+    fitTree(xTrain, yTrain, xTest, yTest, 3, 1),
+    fitLogistic(xTrain, yTrain, xTest, yTest),
+    fitKnn(xTrain, yTrain, xTest, yTest, Math.min(51, Math.max(1, xTrain.length - 1)), true, false),
+  ];
+  const predict = (rows: number[][]) => {
+    const cols = refit.map((base) => base.predict(rows));
+    return meta.predict(rows.map((_, i) => cols.map((col) => col[i])));
+  };
+  return {
+    name: "Live stacking, 5-fold out-of-fold logistic meta-model",
+    method: "oof-logistic",
+    folds,
+    baseModels: ["forest", "depth-3 tree, not XGBoost", "logistic", "KNN k=51"],
+    metaCoef: meta.coef,
+    oof,
+    trainScore: rocAuc(yTrain, meta.predict(oof)),
+    testScore: rocAuc(yTest, predict(xTest)),
+    predict,
+    note: "Live sample stacking with 5-fold out-of-fold probabilities and a logistic meta-model. Each training row is scored by base models that did not train on it. The depth-3 tree stands in for XGBoost. Notebook stacking test AUC is 0.782.",
+  };
+}
+
+export function chooseKByCv(x: number[][], y: number[], ks: number[], folds = 5): { k: number; cvAuc: number; rows: { k: number; cvAuc: number }[] } {
+  const ids = foldIds(y, folds, 1);
+  const rows = ks.map((k) => {
+    const scores: number[] = [];
+    for (let fold = 0; fold < folds; fold++) {
+      const trainIdx = ids.map((id, i) => (id === fold ? -1 : i)).filter((i) => i >= 0);
+      const valIdx = ids.map((id, i) => (id === fold ? i : -1)).filter((i) => i >= 0);
+      const fit = fitKnn(trainIdx.map((i) => x[i]), trainIdx.map((i) => y[i]), valIdx.map((i) => x[i]), valIdx.map((i) => y[i]), Math.min(k, trainIdx.length), true, false);
+      if (fit.testScore !== null) scores.push(fit.testScore);
+    }
+    return { k, cvAuc: scores.reduce((sum, value) => sum + value, 0) / (scores.length || 1) };
+  });
+  const best = rows.reduce((winner, row) => (row.cvAuc > winner.cvAuc ? row : winner), rows[0]);
+  return { k: best.k, cvAuc: best.cvAuc, rows };
+}
+
 export function bankProfit(y: number[], prob: number[], threshold: number, callCost = 8, deposit = 60): number {
   let profit = 0;
   for (let i = 0; i < y.length; i++) {

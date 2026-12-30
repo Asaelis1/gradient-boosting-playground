@@ -1,0 +1,27 @@
+{
+  "label": "Site CatBoost precompute on Bank Marketing. Not a notebook result. duration excluded.",
+  "split": "stratified 70/30, random_state 1",
+  "rows": 45211,
+  "bestIteration": 1708,
+  "trainAuc": 0.8564439787229662,
+  "validationAuc": 0.8068677174491128,
+  "testAuc": 0.8111968334182209,
+  "catFeatures": [
+    "job",
+    "marital",
+    "education",
+    "default",
+    "housing",
+    "loan",
+    "contact",
+    "month",
+    "poutcome"
+  ],
+  "settings": {
+    "iterations": 2000,
+    "learning_rate": 0.03,
+    "depth": 6,
+    "early_stopping_rounds": 100,
+    "use_best_model": true
+  }
+}

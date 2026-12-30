@@ -365,6 +365,16 @@ function DistanceWidget() {
   );
 }
 
+function CvKLine() {
+  const [text, setText] = useState("Loading the development choice of k…");
+  useEffect(() => {
+    void fetch("/data/unit2-cv-k.json").then((r) => r.json()).then((data) => {
+      setText(`Development choice: 5-fold CV on the ${data.trainRows}-row training half chose k=${data.cvK}, mean CV AUC ${Number(data.cvAuc).toFixed(3)}. The test set was scored once after that choice: AUC ${Number(data.testAucOnce).toFixed(3)}. This sits beside the notebook k=201, chosen on test.`);
+    }).catch(() => setText("The CV choice of k is not available."));
+  }, []);
+  return <p>{text}</p>;
+}
+
 function KnnWidget() {
   const [k, setK] = useState(15);
   const [scaled, setScaled] = useState(true);
@@ -395,7 +405,8 @@ function KnnWidget() {
         yMax={1}
         height={180}
       />
-      <p>{row ? `Notebook k=${k}: train ${row[1].toFixed(3)}, test ${row[2].toFixed(3)}.` : "Notebook k=15 scaled test AUC 0.738; unscaled 0.648."} Notebook best test k=201, labelled notebook, chosen on test. A development choice uses 5-fold cross-validation on the training half and is not read off this test curve. Decision regions use k = 1, 21 and 201 on AGE and LIMIT_BAL.</p>
+      <p>{row ? `Notebook k=${k}: train ${row[1].toFixed(3)}, test ${row[2].toFixed(3)}.` : "Notebook k=15 scaled test AUC 0.738; unscaled 0.648."} Notebook best test k=201, labelled notebook, chosen on test. Decision regions use k = 1, 21 and 201 on AGE and LIMIT_BAL.</p>
+      <CvKLine />
       <p>Prediction cost for 9,000 test customers: logistic 0.001 s, forest 0.073 s, XGBoost 0.011 s, KNN k=201 0.516 s.</p>
       <button className="btn" onClick={() => {
         setLive("Running live KNN on a 1,200-row sample…");
@@ -461,6 +472,7 @@ function StackWidget() {
   return (
     <div className="card">
       <p>Base models: random forest 300, XGBoost 187 rounds, scaled logistic regression, scaled KNN k=51. Meta-model logistic regression. cv 5, stack_method predict_proba. 24 base fits plus the meta-model. Test AUC 0.782.</p>
+      <p>The lab stacking fit uses the same method on a smaller sample: 5-fold out-of-fold probabilities, then a logistic meta-model. Its depth-3 tree stands in for XGBoost and is labelled that way.</p>
       <p>Coefficients, not shares: rf 1.34, xgb 3.83, logreg −0.33, knn 0.49.</p>
       <label className="stack">Fold held out
         <input type="range" min={1} max={5} value={fold} onChange={(e) => setFold(Number(e.target.value))} />
@@ -471,6 +483,26 @@ function StackWidget() {
       </label>
       <p>{leaky ? "Leaky: the meta-model sees predictions from models that already trained on those rows, so it trusts the forest that memorised." : "Out-of-fold: each training row is scored by models that never saw it."}</p>
     </div>
+  );
+}
+
+function DevThresholdTable() {
+  const [rows, setRows] = useState<string[][]>([]);
+  useEffect(() => {
+    void fetch("/data/unit2-curves.json").then((r) => r.json()).then((data) => {
+      setRows(Object.entries(data.honest as Record<string, { devThreshold: number; testCostAtDevThreshold: number }>).map(([name, row]) => [
+        name,
+        row.devThreshold.toFixed(3),
+        Math.round(row.testCostAtDevThreshold).toLocaleString("en-US"),
+      ]));
+    }).catch(() => undefined);
+  }, []);
+  if (!rows.length) return <p>Loading development thresholds…</p>;
+  return (
+    <table className="data-table">
+      <thead><tr><th>Model</th><th>Development threshold</th><th>Site rerun test cost NT$</th></tr></thead>
+      <tbody>{rows.map((row) => <tr key={row[0]}>{row.map((cell) => <td key={cell}>{cell}</td>)}</tr>)}</tbody>
+    </table>
   );
 }
 
@@ -506,6 +538,7 @@ function MoneyWidget() {
         <tbody>{MONEY_ROWS.map((row) => <tr key={row[0]}>{row.map((cell) => <td key={cell}>{cell}</td>)}</tr>)}</tbody>
       </table>
       <p>{live}</p>
+      <DevThresholdTable />
       <table className="data-table">
         <thead><tr><th>Model</th><th>Train AUC</th><th>Test AUC</th><th>F1 at 0.5</th></tr></thead>
         <tbody>{NOTEBOOK_BOARD.map((row) => <tr key={row[0]}>{row.map((cell) => <td key={cell}>{cell}</td>)}</tr>)}</tbody>
