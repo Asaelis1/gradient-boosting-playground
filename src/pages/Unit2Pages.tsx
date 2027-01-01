@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, Navigate, useParams } from "react-router-dom";
 import { useAuth } from "../auth/AuthContext";
 import { Formula } from "../components/Formula";
+import { ForestToTreePanel } from "../components/ForestToTreePanel";
 import { LineChart } from "../components/LineChart";
 import {
   ADABOOST_AUC,
@@ -752,7 +753,7 @@ function widgetFor(slug: Unit2Slug) {
     );
   }
   if (slug === "bagging") return <BaggingWidget />;
-  if (slug === "random-forest") return <ForestWidget />;
+  if (slug === "random-forest") return <><ForestWidget /><ForestToTreePanel /></>;
   if (slug === "adaboost") return <AdaWidget />;
   if (slug === "gradient-boosting") return <BoostWidget />;
   if (slug === "distances") return <DistanceWidget />;
